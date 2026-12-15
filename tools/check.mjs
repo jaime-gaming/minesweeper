@@ -10,7 +10,7 @@ import {
   normalizarPersonalizada,
 } from '../js/presets.js';
 import { __testClaves, t, unitMinas } from '../js/i18n.js';
-import { ACTOS, NIVELES, configNivel, nivelCampana, actoDe } from '../js/campaign.js';
+import { ACTOS, NIVELES, configNivel, nivelCampana, actoDe, escenaNivel } from '../js/campaign.js';
 
 let fallos = 0;
 let pruebas = 0;
@@ -281,6 +281,17 @@ prueba('cada nivel trae su línea de la historia en ES y EN', () => {
     afirma(typeof n.historiaEs === 'string' && n.historiaEs.trim().length > 12, `historiaEs nivel ${i + 1}`);
     afirma(typeof n.historiaEn === 'string' && n.historiaEn.trim().length > 12, `historiaEn nivel ${i + 1}`);
   }
+});
+
+prueba('la campaña alterna viñetas y escenas con diálogo bilingüe', () => {
+  const dialogada = escenaNivel(0, 'es');
+  const inglesa = escenaNivel(0, 'en');
+  const narrada = escenaNivel(1, 'es');
+  afirma(dialogada.esDialogo && dialogada.dialogo.length >= 2, 'escena inicial con varios turnos');
+  afirma(dialogada.arte === 'letter' && dialogada.dialogo[0].speaker === 'RECLUTA', 'escena y voz inicial');
+  afirma(inglesa.dialogo[0].text !== dialogada.dialogo[0].text && inglesa.dialogo[0].speaker === 'RECRUIT', 'diálogo traducido');
+  afirma(!narrada.esDialogo && narrada.dialogo[0].text === NIVELES[1].historiaEs, 'parte narrado para niveles de transición');
+  afirma(escenaNivel(99) === null, 'no hay escena fuera de campaña');
 });
 
 process.stdout.write('idiomas\n');

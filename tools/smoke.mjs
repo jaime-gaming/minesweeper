@@ -345,6 +345,14 @@ try {
   if (api.app.pantalla !== 'story') throw new Error('no se abrió la historia');
   console.log('ruta de la historia:', historyStub.last);
   if (!String(historyStub.last).includes('nivel-01')) throw new Error('la ruta no refleja el nivel');
+  let historiaHTML = documentStub.querySelector('#overlay').innerHTML;
+  if (!historiaHTML.includes('historia-ilustracion') || !historiaHTML.includes('historia-voz')) throw new Error('la escena no trae viñeta y diálogo');
+  if (!historiaHTML.includes('¿Y si no voy?')) throw new Error('no se pintó el primer diálogo');
+  api.ejecutar('storyNext');
+  frames(3);
+  historiaHTML = documentStub.querySelector('#overlay').innerHTML;
+  if (api.app.historiaDialogo !== 1 || !historiaHTML.includes('Entonces vendrá otra carta')) throw new Error('no avanzó el diálogo de la escena');
+  console.log('escena campaña: ilustración, diálogo y avance ok');
   api.ejecutar('descend');
   frames(5);
   if (api.app.pantalla !== 'playing') throw new Error('descend no bajó al tablero');

@@ -129,3 +129,105 @@ export function configNivel(indice) {
   if (!nivel) return null;
   return { filas: nivel.filas, columnas: nivel.columnas, minas: nivel.minas };
 }
+
+// Escenas clave: el resto de los campos conservan su parte breve y reciben
+// una viñeta del acto. Cada diálogo está escrito en ambos idiomas.
+const ESCENAS = {
+  0: {
+    arte: 'letter', dialogo: [
+      ['RECLUTA', '¿Y si no voy?', 'RECRUIT', 'What if I don’t go?'],
+      ['MENSAJERO', 'Entonces vendrá otra carta. Con otro sello.', 'MESSENGER', 'Then another letter will come. With another seal.'],
+    ],
+  },
+  3: {
+    arte: 'oath', dialogo: [
+      ['SARGENTO', 'Jurad que volveréis.', 'SERGEANT', 'Swear you’ll come back.'],
+      ['RECLUTA', '¿Y si el campo no nos deja?', 'RECRUIT', 'What if the field won’t let us?'],
+      ['SARGENTO', 'Entonces que alguien recuerde vuestros nombres.', 'SERGEANT', 'Then let someone remember your names.'],
+    ],
+  },
+  5: {
+    arte: 'train', dialogo: [
+      ['COMPAÑERO', '¿Crees que volveremos por esta vía?', 'COMRADE', 'Think we’ll come back this way?'],
+      ['RECLUTA', 'No mires atrás todavía.', 'RECRUIT', 'Don’t look back yet.'],
+    ],
+  },
+  7: {
+    arte: 'sign', dialogo: [
+      ['RECLUTA', 'Aquí pone «no pisar».', 'RECRUIT', 'It says “do not step”.'],
+      ['SARGENTO', 'Lo escribieron después de sembrarlo.', 'SERGEANT', 'They wrote that after they planted it.'],
+    ],
+  },
+  11: {
+    arte: 'night', dialogo: [
+      ['COMPAÑERO', 'He oído pasos.', 'COMRADE', 'I heard footsteps.'],
+      ['RECLUTA', 'No hay nadie ahí.', 'RECRUIT', 'There’s nobody there.'],
+      ['COMPAÑERO', 'Eso es lo que me preocupa.', 'COMRADE', 'That’s what worries me.'],
+    ],
+  },
+  12: {
+    arte: 'bridge', dialogo: [
+      ['RADIO', 'Puente cortado. La radio también.', 'RADIO', 'Bridge is gone. Radio too.'],
+      ['RECLUTA', 'Entonces cruzamos por el silencio.', 'RECRUIT', 'Then we cross through the silence.'],
+    ],
+  },
+  17: {
+    arte: 'report', dialogo: [
+      ['OFICIAL', 'El parte dice éxito.', 'OFFICER', 'The report says success.'],
+      ['RECLUTA', '¿Y los que faltan?', 'RECRUIT', 'And the ones who are missing?'],
+      ['OFICIAL', 'El parte no pregunta eso.', 'OFFICER', 'The report doesn’t ask that.'],
+    ],
+  },
+  21: {
+    arte: 'file', dialogo: [
+      ['RECLUTA', 'Esta firma es mía.', 'RECRUIT', 'This signature is mine.'],
+      ['COMPAÑERO', 'Pero tú no escribiste esas órdenes.', 'COMRADE', 'But you didn’t write those orders.'],
+      ['RECLUTA', 'No. Y aun así me trajeron hasta aquí.', 'RECRUIT', 'No. And still they brought me here.'],
+    ],
+  },
+  27: {
+    arte: 'train', dialogo: [
+      ['COMPAÑERO', '¿Qué dirás cuando llegues?', 'COMRADE', 'What will you say when you get there?'],
+      ['RECLUTA', 'Que he vuelto. Lo demás puede esperar.', 'RECRUIT', 'That I came back. The rest can wait.'],
+    ],
+  },
+  28: {
+    arte: 'door', dialogo: [
+      ['RECLUTA', 'Dos golpes.', 'RECRUIT', 'Two knocks.'],
+      ['VOZ', '¿Quién es?', 'VOICE', 'Who is it?'],
+      ['RECLUTA', 'Yo.', 'RECRUIT', 'It’s me.'],
+    ],
+  },
+  29: {
+    arte: 'home', dialogo: [
+      ['VOZ', '¿Se acabó?', 'VOICE', 'Is it over?'],
+      ['RECLUTA', 'El campo, sí.', 'RECRUIT', 'The field is.'],
+    ],
+  },
+};
+
+export function escenaNivel(indice, idioma = 'es') {
+  const nivel = NIVELES[indice];
+  if (!nivel) return null;
+  const escena = ESCENAS[indice];
+  const acto = actoDe(indice);
+  const arteActo = ['letter', 'field', 'bridge', 'file'][Math.max(0, (acto?.id || 1) - 1)];
+  if (!escena) {
+    return {
+      arte: arteActo,
+      dialogo: [{
+        speaker: idioma === 'en' ? 'FIELD NOTES' : 'PARTE DE CAMPO',
+        text: idioma === 'en' ? nivel.historiaEn : nivel.historiaEs,
+      }],
+      esDialogo: false,
+    };
+  }
+  return {
+    arte: escena.arte,
+    dialogo: escena.dialogo.map((linea) => ({
+      speaker: idioma === 'en' ? linea[2] : linea[0],
+      text: idioma === 'en' ? linea[3] : linea[1],
+    })),
+    esDialogo: true,
+  };
+}

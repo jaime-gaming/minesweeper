@@ -10,7 +10,7 @@ import {
 import { audio } from './audio.js?v=9';
 import { attachInput, registrarConversorPunto } from './input.js?v=1';
 import { t, getLanguage, setLanguage, unitMinas, routeSlug, routeWords } from './i18n.js?v=20';
-import { NIVELES, ACTOS, configNivel, nivelCampana, actoDe } from './campaign.js?v=7';
+import { NIVELES, ACTOS, configNivel, nivelCampana, actoDe, escenaNivel } from './campaign.js?v=8';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -105,6 +105,7 @@ const app = {
   modo: DIFICULTAD_POR_DEFECTO,
   nivel: null,
   historia: null,
+  historiaDialogo: 0,
   record: false,
   flagMode: false,
   demo: null,
@@ -1146,26 +1147,65 @@ function mostrarCampaña() {
   }
 }
 
-function mostrarHistoria(indice) {
+function arteHistoria(tipo) {
+  const cielo = '<path d="M0 205H640" stroke="#262626"/><path d="M0 214H640" stroke="#171717"/><circle cx="536" cy="54" r="22" fill="#f2f2f2" opacity=".9"/><path d="M0 0H640V270H0Z" fill="none" stroke="#242424"/>';
+  const dibujos = {
+    letter: '<path d="M188 43H428V220H188Z" fill="#080808" stroke="#f2f2f2" stroke-width="2"/><path d="M188 43L308 132L428 43" fill="none" stroke="#d8d8d8" stroke-width="2"/><path d="M274 152H382M274 169H360M274 186H340" stroke="#555" stroke-width="3"/><circle cx="384" cy="195" r="18" fill="#ff2b2b"/><path d="M375 195H393M384 186V204" stroke="#000" stroke-width="2"/><path d="M135 230L196 186M505 230L427 186" stroke="#777" stroke-width="7"/>',
+    oath: '<path d="M70 203H570" stroke="#555" stroke-width="3"/><path d="M100 203V130H128V203M150 203V105H178V203M202 203V120H230V203M410 203V130H438V203M462 203V105H490V203M514 203V120H542V203" fill="#d8d8d8"/><path d="M308 79V190M308 84L365 105L308 125" fill="none" stroke="#ff2b2b" stroke-width="5"/><path d="M278 202L308 153L338 202M300 167H317" stroke="#f2f2f2" stroke-width="4"/>',
+    train: '<path d="M66 171H570L535 126H172L128 88H94Z" fill="#090909" stroke="#e8e8e8" stroke-width="3"/><path d="M174 133H520M185 106H232V130H185ZM253 106H300V130H253ZM321 106H368V130H321ZM389 106H436V130H389Z" fill="#111" stroke="#888" stroke-width="2"/><circle cx="185" cy="182" r="18" fill="#000" stroke="#f2f2f2" stroke-width="4"/><circle cx="475" cy="182" r="18" fill="#000" stroke="#f2f2f2" stroke-width="4"/><path d="M80 223H560M90 232H550" stroke="#555" stroke-width="3"/><path d="M115 214V244M160 214V244M205 214V244M250 214V244M295 214V244M340 214V244M385 214V244M430 214V244M475 214V244M520 214V244" stroke="#292929" stroke-width="3"/>',
+    sign: '<path d="M130 215H510M180 215L222 108M460 215L418 108" stroke="#777" stroke-width="7"/><path d="M171 64H469V126H171Z" fill="#080808" stroke="#f2f2f2" stroke-width="3"/><path d="M206 83H432M233 105H404" stroke="#aaa" stroke-width="4"/><path d="M286 192L312 148L338 192M307 163H318" stroke="#ff2b2b" stroke-width="4"/><path d="M260 215V194M360 215V194" stroke="#f2f2f2" stroke-width="4"/>',
+    night: '<path d="M40 214H600" stroke="#333" stroke-width="3"/><path d="M80 214L140 160L192 214M448 214L500 150L570 214" fill="none" stroke="#555" stroke-width="3"/><circle cx="500" cy="60" r="25" fill="#f2f2f2"/><path d="M180 214V135H205V214M180 152H240" stroke="#d8d8d8" stroke-width="4"/><path d="M239 152L272 169L244 186Z" fill="#ff2b2b"/><path d="M305 214V177L324 146L343 177V214M302 177H347" fill="#080808" stroke="#f2f2f2" stroke-width="3"/>',
+    bridge: '<path d="M50 200H590M50 218H590" stroke="#aaa" stroke-width="4"/><path d="M100 199V107M540 199V107M100 115H540M140 115V200M200 115V200M260 115V200M320 115V200M380 115V200M440 115V200M500 115V200" fill="none" stroke="#d8d8d8" stroke-width="3"/><path d="M296 116L320 144L297 161L324 183" fill="none" stroke="#ff2b2b" stroke-width="7"/><path d="M0 234H640" stroke="#262626" stroke-width="10"/>',
+    report: '<path d="M190 39H450V226H190Z" fill="#090909" stroke="#d8d8d8" stroke-width="2"/><path d="M226 76H415M226 101H400M226 126H390M226 151H370" stroke="#777" stroke-width="3"/><path d="M245 191L278 158L308 189L338 154L372 191" fill="none" stroke="#f2f2f2" stroke-width="3"/><path d="M363 62L421 120M421 62L363 120" stroke="#ff2b2b" stroke-width="7"/><path d="M105 226L180 202M535 226L460 202" stroke="#555" stroke-width="7"/>',
+    file: '<path d="M171 37H469V228H171Z" fill="#090909" stroke="#d8d8d8" stroke-width="2"/><path d="M216 78H414M216 105H414M216 132H414M216 159H345" stroke="#777" stroke-width="3"/><path d="M203 178L433 66" stroke="#ff2b2b" stroke-width="8"/><circle cx="430" cy="184" r="20" fill="none" stroke="#f2f2f2" stroke-width="3"/><path d="M418 184H442M430 172V196" stroke="#f2f2f2" stroke-width="2"/>',
+    door: '<path d="M211 226V51H429V226" fill="none" stroke="#f2f2f2" stroke-width="5"/><path d="M246 226V78H395V226Z" fill="#080808" stroke="#777" stroke-width="3"/><circle cx="375" cy="159" r="5" fill="#ff2b2b"/><path d="M248 226L394 78" stroke="#333" stroke-width="2"/><path d="M145 226H495" stroke="#777" stroke-width="4"/><path d="M282 228V210M358 228V210" stroke="#ff2b2b" stroke-width="5"/>',
+    home: '<path d="M170 135L320 48L470 135V222H170Z" fill="#080808" stroke="#f2f2f2" stroke-width="3"/><path d="M143 140L320 34L497 140" fill="none" stroke="#d8d8d8" stroke-width="5"/><path d="M280 222V154H360V222" fill="#000" stroke="#777" stroke-width="3"/><path d="M301 188H339" stroke="#ff2b2b" stroke-width="6"/><path d="M0 231H640" stroke="#333" stroke-width="3"/>'
+  };
+  return `<svg class="historia-ilustracion arte-${tipo}" viewBox="0 0 640 270" role="img" aria-label="${t('storySceneLabel')}" focusable="false">${cielo}${dibujos[tipo] || dibujos.field || dibujos.sign}</svg>`;
+}
+
+function mostrarHistoria(indice, desdeInicio = false) {
   const nivel = nivelCampana(indice);
   if (!nivel || indice >= guardado.campaign.unlocked) {
     mostrarCampaña();
     return;
   }
+  if (desdeInicio || app.historia !== indice) app.historiaDialogo = 0;
   app.historia = indice;
-  const nombre = getLanguage() === 'en' ? nivel.nombreEn : nivel.nombreEs;
-  const texto = getLanguage() === 'en' ? nivel.historiaEn : nivel.historiaEs;
+  const idioma = getLanguage();
+  const nombre = idioma === 'en' ? nivel.nombreEn : nivel.nombreEs;
   const acto = actoDe(indice);
-  const nombreActoTxt = getLanguage() === 'en' ? acto.nombreEn : acto.nombreEs;
+  const nombreActoTxt = idioma === 'en' ? acto.nombreEn : acto.nombreEs;
   const completado = (guardado.campaign.best[indice] || 0) > 0;
+  const escena = escenaNivel(indice, idioma);
+  const dialogoIndice = Math.min(app.historiaDialogo || 0, escena.dialogo.length - 1);
+  app.historiaDialogo = dialogoIndice;
+  const linea = escena.dialogo[dialogoIndice];
+  const haySiguiente = dialogoIndice < escena.dialogo.length - 1;
+  const etiquetaAccion = haySiguiente ? t('storyContinue') : (completado ? t('descendAgain') : t('descend'));
+  const accion = haySiguiente ? 'storyNext' : 'descend';
+  const dialogo = escena.esDialogo
+    ? `<section class="historia-caja" aria-live="polite">
+        <p class="historia-voz">${linea.speaker}</p>
+        <p class="historia-texto">${linea.text}</p>
+        <p class="historia-progreso">${t('storyProgress', { current: dialogoIndice + 1, total: escena.dialogo.length })}</p>
+      </section>`
+    : `<section class="historia-caja parte-campo"><p class="historia-voz">${linea.speaker}</p><p class="historia-texto">${linea.text}</p></section>`;
   ponerOverlay(`<div class="panel historia">
-    <p class="kicker">${t('actLabel', { n: acto.id, name: nombreActoTxt })} · ${t('levelCell', { n: indice + 1 })}</p>
-    <h2 class="historia-titulo">${nombre}</h2>
-    <p class="historia-dossier">${t('storyDossier')}</p>
-    <p class="historia-texto">${texto}</p>
-    <div class="acciones">
-      <button class="principal" type="button" data-accion="descend"><span>${completado ? t('descendAgain') : t('descend')}</span><kbd>↵</kbd></button>
-      <button type="button" data-accion="back"><span>${t('back')}</span><kbd>Esc</kbd></button>
+    <header class="historia-cabeza">
+      <div>
+        <p class="kicker">${t('actLabel', { n: acto.id, name: nombreActoTxt })} · ${t('levelCell', { n: indice + 1 })}</p>
+        <h2 class="historia-titulo">${nombre}</h2>
+        <p class="historia-dossier">${t('storyDossier')}</p>
+      </div>
+      ${botonVolver()}
+    </header>
+    <figure class="historia-escena">${arteHistoria(escena.arte)}<figcaption>${dosDigitos(indice + 1)} / ${NIVELES.length} · ${t('preview')}</figcaption></figure>
+    ${dialogo}
+    <div class="historia-acciones">
+      <button class="historia-marchar" type="button" data-accion="${accion}"><span>${etiquetaAccion}</span><kbd>↵</kbd></button>
+      ${escena.esDialogo && haySiguiente ? `<button class="historia-saltar" type="button" data-accion="storySkip">${t('storySkip')}</button>` : ''}
+      <button class="historia-volver" type="button" data-accion="back">${t('back')}<kbd>Esc</kbd></button>
     </div>
   </div>`);
   pantalla('story');
@@ -1734,11 +1774,11 @@ function ejecutar(nombre) {
     }
     if (app.pantalla === 'campaign') {
 
-      if (app.mapaSel === i) mostrarHistoria(i);
+      if (app.mapaSel === i) mostrarHistoria(i, true);
       else seleccionarNodoMapa(i);
       return;
     }
-    mostrarHistoria(i);
+    mostrarHistoria(i, true);
     return;
   }
   switch (nombre) {
@@ -1748,7 +1788,7 @@ function ejecutar(nombre) {
     case 'mapDescend': {
       const i = app.mapaSel;
       if (Number.isInteger(i) && i >= 0 && i < guardado.campaign.unlocked && i < NIVELES.length) {
-        mostrarHistoria(i);
+        mostrarHistoria(i, true);
       } else {
         audio.play('locked');
       }
@@ -1757,8 +1797,19 @@ function ejecutar(nombre) {
     case 'descend':
       if (app.historia !== null && app.historia !== undefined) empezarPartida('campaign', app.historia);
       return;
+    case 'storyNext': {
+      const escena = escenaNivel(app.historia, getLanguage());
+      if (!escena || app.historiaDialogo >= escena.dialogo.length - 1) return;
+      app.historiaDialogo += 1;
+      audio.play('dialog');
+      mostrarHistoria(app.historia);
+      return;
+    }
+    case 'storySkip':
+      if (app.historia !== null && app.historia !== undefined) empezarPartida('campaign', app.historia);
+      return;
     case 'nextLevel':
-      if (haySiguienteNivel()) mostrarHistoria(app.nivel + 1);
+      if (haySiguienteNivel()) mostrarHistoria(app.nivel + 1, true);
       return;
     case 'profile': mostrarPerfil(); return;
     case 'settings': mostrarAjustes(); return;
@@ -1938,7 +1989,7 @@ function accion(nombre, repetido = false, datos) {
     case 'confirm': activarFoco(); return;
     case 'restart':
       if (app.pantalla === 'won' && haySiguienteNivel()) {
-        mostrarHistoria(app.nivel + 1);
+        mostrarHistoria(app.nivel + 1, true);
         return;
       }
 
@@ -2050,7 +2101,7 @@ function mostrarRuta(ruta) {
   if (ruta.tipo === 'campaign-level') {
     const i = ruta.nivel;
     if (Number.isInteger(i) && i >= 0 && i < NIVELES.length) {
-      if (i < guardado.campaign.unlocked) { mostrarHistoria(i); return; }
+      if (i < guardado.campaign.unlocked) { mostrarHistoria(i, true); return; }
       mostrarCampaña();
       return;
     }

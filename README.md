@@ -10,7 +10,7 @@ La portada juega sola: una partida automática del siguiente nivel de la Treinta
 
 ## Sonido
 
-Siempre que hay una partida en marcha suena el **ambiente del campo**, `audio/Ambience.mp3`, en bucle; al estallar se corta de golpe y al ganar cede el sitio, con fundido, a la pieza de victoria. Los efectos van sintetizados en tiempo real, salvo el estallido, que usa `audio/Boom.mp3` (recortado a cuatro décimas de segundo). La victoria y la derrota llevan su propia pieza, `audio/Win.mp3` y `audio/Death.mp3`, que entran y salen con fundidos: suenan sobre el estallido o la oleada de banderas y se apagan solas al empezar otra partida o volver a la portada. **Todo el audio se descarga y decodifica al abrir la página**, así que no hay esperas ni retardos al empezar a tocar. El interruptor de sonido (y la tecla `M`) lo silencia todo; el **volumen** de los ajustes manda sobre la música —ambiente y piezas de final— y los efectos van a su aire.
+Siempre que hay una partida en marcha suena el **ambiente del campo**, `audio/Ambience.mp3`, en bucle; al estallar se corta de golpe y al ganar cede el sitio, con fundido, a la pieza de victoria. Los efectos van sintetizados en tiempo real, salvo el estallido, que usa `audio/Boom.mp3` (recortado a cuatro décimas de segundo). Los clics, acordes, banderas y pasos de diálogo tienen timbres y envolventes separados; una etapa de efectos los mantiene equilibrados con la música. La victoria y la derrota llevan su propia pieza, `audio/Win.mp3` y `audio/Death.mp3`, que entran y salen con fundidos: suenan sobre el estallido o la oleada de banderas y se apagan solas al empezar otra partida o volver a la portada. **Todo el audio se descarga y decodifica al abrir la página**, así que no hay esperas ni retardos al empezar a tocar. El interruptor de sonido (y la tecla `M`) lo silencia todo; el **volumen** de los ajustes manda sobre la música —ambiente y piezas de final— y los efectos van a su aire.
 
 ## Controles
 
@@ -42,7 +42,7 @@ Las tres dificultades fijas tienen **récord de tiempo** independiente y estadí
 
 ## La Treinta — el modo historia
 
-Treinta campos minados dibujados a mano en cuatro actos, con un único relato lineal: **la guerra te ha reclutado.** Nadie pregunta por qué. Nadie se ofrece. El modo campaña es un **mapa militar**: la ruta de la operación trazada a mano sobre la rejilla, con sello de «no pisar», divisorias de acto y tu posición marcada en rojo. Cada nivel cuenta una línea del avance, antes de marchar:
+Treinta campos minados dibujados a mano en cuatro actos, con un único relato lineal: **la guerra te ha reclutado.** Nadie pregunta por qué. Nadie se ofrece. El modo campaña es un **mapa militar**: la ruta de la operación trazada a mano sobre la rejilla, con sello de «no pisar», divisorias de acto y tu posición marcada en rojo. La historia se cuenta en **viñetas dibujadas** y diálogos breves en los puntos de giro (en español e inglés); los campos entre escenas conservan sus partes de una línea para que el ritmo no se detenga. Las viñetas se pueden avanzar o saltar, y el arte se repliega a móvil, tablet, escritorio y orientación apaisada. Cada nivel cuenta una línea del avance, antes de marchar:
 
 | Acto | Nivel | Tableros |
 | --- | --- | --- |

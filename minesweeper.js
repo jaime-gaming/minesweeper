@@ -311,6 +311,7 @@ function esDificultadFija(id) {
 let ctx = null;
 let master = null;
 let musicGain = null;
+let sfxGain = null;
 let noiseBuf = null;
 let roto = false;
 let nivelMusica = 1;
@@ -331,8 +332,11 @@ function build() {
     master.gain.value = audio.enabled ? 0.15 : 0;
     musicGain = ctx.createGain();
     musicGain.gain.value = GANANCIA_MUSICA * nivelMusica;
+    sfxGain = ctx.createGain();
+    sfxGain.gain.value = 0.9;
 
     musicGain.connect(master);
+    sfxGain.connect(master);
     if (typeof ctx.createDynamicsCompressor === 'function') {
       const compresor = ctx.createDynamicsCompressor();
       compresor.threshold.value = -20;
@@ -380,7 +384,7 @@ function tono(freq, dur, opts = {}) {
   gan.gain.setValueAtTime(volumen, t0 + dur - salida);
   gan.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-  osc.connect(gan).connect(master);
+  osc.connect(gan).connect(sfxGain || master);
   osc.start(t0);
   osc.stop(t0 + dur + 0.02);
 }
@@ -404,7 +408,7 @@ function ruido(dur, opts = {}) {
   gan.gain.exponentialRampToValueAtTime(volumen, t0 + ataque);
   gan.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-  src.connect(filtro).connect(gan).connect(master);
+  src.connect(filtro).connect(gan).connect(sfxGain || master);
   src.start(t0);
   src.stop(t0 + dur + 0.02);
 }
@@ -518,20 +522,21 @@ const SONIDOS = {
 
   reveal({ size = 1 } = {}) {
     const n = Math.min(8, Math.max(1, size | 0));
-    const base = 340 + n * 28;
-    tono(base, 0.035, { tipo: 'square', vol: 0.085 });
-    if (n >= 4) tono(base * 1.5, 0.03, { tipo: 'sine', vol: 0.06, delay: 0.03 });
+    const base = 300 + n * 25;
+    tono(base, 0.055, { tipo: 'triangle', vol: 0.075, fin: base * 0.82, release: 0.03 });
+    tono(base * 1.98, 0.026, { tipo: 'sine', vol: 0.025, delay: 0.008 });
+    if (n >= 4) tono(base * 1.5, 0.045, { tipo: 'sine', vol: 0.035, delay: 0.025, fin: base * 1.25 });
   },
   chord() {
-    tono(430, 0.03, { tipo: 'square', vol: 0.075 });
-    tono(560, 0.035, { tipo: 'square', vol: 0.08, delay: 0.035 });
+    tono(392, 0.065, { tipo: 'triangle', vol: 0.07, fin: 440 });
+    tono(587, 0.07, { tipo: 'sine', vol: 0.045, delay: 0.045 });
   },
   flag() {
-    tono(720, 0.04, { tipo: 'square', vol: 0.12 });
-    tono(1080, 0.03, { tipo: 'sine', vol: 0.07, delay: 0.025 });
+    tono(190, 0.085, { tipo: 'triangle', vol: 0.13, fin: 118, release: 0.05 });
+    tono(840, 0.045, { tipo: 'sine', vol: 0.035, delay: 0.018, fin: 1040 });
   },
   unflag() {
-    tono(540, 0.035, { tipo: 'square', vol: 0.09, fin: 430 });
+    tono(330, 0.07, { tipo: 'triangle', vol: 0.08, fin: 210, release: 0.05 });
   },
   boom() {
     const c = ctx;
@@ -540,9 +545,9 @@ const SONIDOS = {
       try {
         const src = c.createBufferSource();
         const gan = c.createGain();
-        gan.gain.value = 1.55;
+        gan.gain.value = 1.25;
         src.buffer = buf;
-        src.connect(gan).connect(master);
+        src.connect(gan).connect(sfxGain || master);
         src.start(c.currentTime + 0.001);
         return;
       } catch (err) {
@@ -552,7 +557,11 @@ const SONIDOS = {
     boomSintetico();
   },
   ui() {
-    tono(460, 0.028, { tipo: 'square', vol: 0.07 });
+    tono(440, 0.035, { tipo: 'sine', vol: 0.035, fin: 520 });
+  },
+  dialog() {
+    tono(520, 0.075, { tipo: 'sine', vol: 0.045, fin: 620 });
+    tono(780, 0.06, { tipo: 'triangle', vol: 0.018, delay: 0.025 });
   },
   locked() {
     tono(120, 0.075, { tipo: 'triangle', vol: 0.12, fin: 95 });
@@ -1359,6 +1368,10 @@ const STRINGS = {
     levelCell: 'nivel {n}',
     descend: 'marchar',
     storyDossier: 'exp. nº 0042-a',
+    storyContinue: 'seguir',
+    storySceneLabel: 'escena de campaña',
+    storyProgress: 'diálogo {current} de {total}',
+    storySkip: 'saltar al campo',
     casualtyTag: 'baja',
     statTime: 'tiempo',
     statCleared: 'despejadas',
@@ -1511,6 +1524,10 @@ const STRINGS = {
     levelCell: 'level {n}',
     descend: 'march',
     storyDossier: 'file № 0042-a',
+    storyContinue: 'continue',
+    storySceneLabel: 'campaign scene',
+    storyProgress: 'dialogue {current} of {total}',
+    storySkip: 'skip to field',
     casualtyTag: 'casualty',
     statTime: 'time',
     statCleared: 'cleared',
@@ -1751,7 +1768,109 @@ function configNivel(indice) {
   return { filas: nivel.filas, columnas: nivel.columnas, minas: nivel.minas };
 }
 
-  Object.assign(modulo, { ACTOS, NIVELES, nivelCampana, actoDe, nombreNivel, historiaNivel, configNivel });
+// Escenas clave: el resto de los campos conservan su parte breve y reciben
+// una viñeta del acto. Cada diálogo está escrito en ambos idiomas.
+const ESCENAS = {
+  0: {
+    arte: 'letter', dialogo: [
+      ['RECLUTA', '¿Y si no voy?', 'RECRUIT', 'What if I don’t go?'],
+      ['MENSAJERO', 'Entonces vendrá otra carta. Con otro sello.', 'MESSENGER', 'Then another letter will come. With another seal.'],
+    ],
+  },
+  3: {
+    arte: 'oath', dialogo: [
+      ['SARGENTO', 'Jurad que volveréis.', 'SERGEANT', 'Swear you’ll come back.'],
+      ['RECLUTA', '¿Y si el campo no nos deja?', 'RECRUIT', 'What if the field won’t let us?'],
+      ['SARGENTO', 'Entonces que alguien recuerde vuestros nombres.', 'SERGEANT', 'Then let someone remember your names.'],
+    ],
+  },
+  5: {
+    arte: 'train', dialogo: [
+      ['COMPAÑERO', '¿Crees que volveremos por esta vía?', 'COMRADE', 'Think we’ll come back this way?'],
+      ['RECLUTA', 'No mires atrás todavía.', 'RECRUIT', 'Don’t look back yet.'],
+    ],
+  },
+  7: {
+    arte: 'sign', dialogo: [
+      ['RECLUTA', 'Aquí pone «no pisar».', 'RECRUIT', 'It says “do not step”.'],
+      ['SARGENTO', 'Lo escribieron después de sembrarlo.', 'SERGEANT', 'They wrote that after they planted it.'],
+    ],
+  },
+  11: {
+    arte: 'night', dialogo: [
+      ['COMPAÑERO', 'He oído pasos.', 'COMRADE', 'I heard footsteps.'],
+      ['RECLUTA', 'No hay nadie ahí.', 'RECRUIT', 'There’s nobody there.'],
+      ['COMPAÑERO', 'Eso es lo que me preocupa.', 'COMRADE', 'That’s what worries me.'],
+    ],
+  },
+  12: {
+    arte: 'bridge', dialogo: [
+      ['RADIO', 'Puente cortado. La radio también.', 'RADIO', 'Bridge is gone. Radio too.'],
+      ['RECLUTA', 'Entonces cruzamos por el silencio.', 'RECRUIT', 'Then we cross through the silence.'],
+    ],
+  },
+  17: {
+    arte: 'report', dialogo: [
+      ['OFICIAL', 'El parte dice éxito.', 'OFFICER', 'The report says success.'],
+      ['RECLUTA', '¿Y los que faltan?', 'RECRUIT', 'And the ones who are missing?'],
+      ['OFICIAL', 'El parte no pregunta eso.', 'OFFICER', 'The report doesn’t ask that.'],
+    ],
+  },
+  21: {
+    arte: 'file', dialogo: [
+      ['RECLUTA', 'Esta firma es mía.', 'RECRUIT', 'This signature is mine.'],
+      ['COMPAÑERO', 'Pero tú no escribiste esas órdenes.', 'COMRADE', 'But you didn’t write those orders.'],
+      ['RECLUTA', 'No. Y aun así me trajeron hasta aquí.', 'RECRUIT', 'No. And still they brought me here.'],
+    ],
+  },
+  27: {
+    arte: 'train', dialogo: [
+      ['COMPAÑERO', '¿Qué dirás cuando llegues?', 'COMRADE', 'What will you say when you get there?'],
+      ['RECLUTA', 'Que he vuelto. Lo demás puede esperar.', 'RECRUIT', 'That I came back. The rest can wait.'],
+    ],
+  },
+  28: {
+    arte: 'door', dialogo: [
+      ['RECLUTA', 'Dos golpes.', 'RECRUIT', 'Two knocks.'],
+      ['VOZ', '¿Quién es?', 'VOICE', 'Who is it?'],
+      ['RECLUTA', 'Yo.', 'RECRUIT', 'It’s me.'],
+    ],
+  },
+  29: {
+    arte: 'home', dialogo: [
+      ['VOZ', '¿Se acabó?', 'VOICE', 'Is it over?'],
+      ['RECLUTA', 'El campo, sí.', 'RECRUIT', 'The field is.'],
+    ],
+  },
+};
+
+function escenaNivel(indice, idioma = 'es') {
+  const nivel = NIVELES[indice];
+  if (!nivel) return null;
+  const escena = ESCENAS[indice];
+  const acto = actoDe(indice);
+  const arteActo = ['letter', 'field', 'bridge', 'file'][Math.max(0, (acto?.id || 1) - 1)];
+  if (!escena) {
+    return {
+      arte: arteActo,
+      dialogo: [{
+        speaker: idioma === 'en' ? 'FIELD NOTES' : 'PARTE DE CAMPO',
+        text: idioma === 'en' ? nivel.historiaEn : nivel.historiaEs,
+      }],
+      esDialogo: false,
+    };
+  }
+  return {
+    arte: escena.arte,
+    dialogo: escena.dialogo.map((linea) => ({
+      speaker: idioma === 'en' ? linea[2] : linea[0],
+      text: idioma === 'en' ? linea[3] : linea[1],
+    })),
+    esDialogo: true,
+  };
+}
+
+  Object.assign(modulo, { ACTOS, NIVELES, nivelCampana, actoDe, nombreNivel, historiaNivel, configNivel, escenaNivel });
 })(modulos['campaign']);
 
 (function (modulo) {
@@ -1761,7 +1880,7 @@ const { DIFICULTADES, DIFICULTAD_POR_DEFECTO, normalizarPersonalizada, dificulta
 const { audio } = modulos['audio'];
 const { attachInput, registrarConversorPunto } = modulos['input'];
 const { t, getLanguage, setLanguage, unitMinas, routeSlug, routeWords } = modulos['i18n'];
-const { NIVELES, ACTOS, configNivel, nivelCampana, actoDe } = modulos['campaign'];
+const { NIVELES, ACTOS, configNivel, nivelCampana, actoDe, escenaNivel } = modulos['campaign'];
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -1856,6 +1975,7 @@ const app = {
   modo: DIFICULTAD_POR_DEFECTO,
   nivel: null,
   historia: null,
+  historiaDialogo: 0,
   record: false,
   flagMode: false,
   demo: null,
@@ -2897,26 +3017,65 @@ function mostrarCampaña() {
   }
 }
 
-function mostrarHistoria(indice) {
+function arteHistoria(tipo) {
+  const cielo = '<path d="M0 205H640" stroke="#262626"/><path d="M0 214H640" stroke="#171717"/><circle cx="536" cy="54" r="22" fill="#f2f2f2" opacity=".9"/><path d="M0 0H640V270H0Z" fill="none" stroke="#242424"/>';
+  const dibujos = {
+    letter: '<path d="M188 43H428V220H188Z" fill="#080808" stroke="#f2f2f2" stroke-width="2"/><path d="M188 43L308 132L428 43" fill="none" stroke="#d8d8d8" stroke-width="2"/><path d="M274 152H382M274 169H360M274 186H340" stroke="#555" stroke-width="3"/><circle cx="384" cy="195" r="18" fill="#ff2b2b"/><path d="M375 195H393M384 186V204" stroke="#000" stroke-width="2"/><path d="M135 230L196 186M505 230L427 186" stroke="#777" stroke-width="7"/>',
+    oath: '<path d="M70 203H570" stroke="#555" stroke-width="3"/><path d="M100 203V130H128V203M150 203V105H178V203M202 203V120H230V203M410 203V130H438V203M462 203V105H490V203M514 203V120H542V203" fill="#d8d8d8"/><path d="M308 79V190M308 84L365 105L308 125" fill="none" stroke="#ff2b2b" stroke-width="5"/><path d="M278 202L308 153L338 202M300 167H317" stroke="#f2f2f2" stroke-width="4"/>',
+    train: '<path d="M66 171H570L535 126H172L128 88H94Z" fill="#090909" stroke="#e8e8e8" stroke-width="3"/><path d="M174 133H520M185 106H232V130H185ZM253 106H300V130H253ZM321 106H368V130H321ZM389 106H436V130H389Z" fill="#111" stroke="#888" stroke-width="2"/><circle cx="185" cy="182" r="18" fill="#000" stroke="#f2f2f2" stroke-width="4"/><circle cx="475" cy="182" r="18" fill="#000" stroke="#f2f2f2" stroke-width="4"/><path d="M80 223H560M90 232H550" stroke="#555" stroke-width="3"/><path d="M115 214V244M160 214V244M205 214V244M250 214V244M295 214V244M340 214V244M385 214V244M430 214V244M475 214V244M520 214V244" stroke="#292929" stroke-width="3"/>',
+    sign: '<path d="M130 215H510M180 215L222 108M460 215L418 108" stroke="#777" stroke-width="7"/><path d="M171 64H469V126H171Z" fill="#080808" stroke="#f2f2f2" stroke-width="3"/><path d="M206 83H432M233 105H404" stroke="#aaa" stroke-width="4"/><path d="M286 192L312 148L338 192M307 163H318" stroke="#ff2b2b" stroke-width="4"/><path d="M260 215V194M360 215V194" stroke="#f2f2f2" stroke-width="4"/>',
+    night: '<path d="M40 214H600" stroke="#333" stroke-width="3"/><path d="M80 214L140 160L192 214M448 214L500 150L570 214" fill="none" stroke="#555" stroke-width="3"/><circle cx="500" cy="60" r="25" fill="#f2f2f2"/><path d="M180 214V135H205V214M180 152H240" stroke="#d8d8d8" stroke-width="4"/><path d="M239 152L272 169L244 186Z" fill="#ff2b2b"/><path d="M305 214V177L324 146L343 177V214M302 177H347" fill="#080808" stroke="#f2f2f2" stroke-width="3"/>',
+    bridge: '<path d="M50 200H590M50 218H590" stroke="#aaa" stroke-width="4"/><path d="M100 199V107M540 199V107M100 115H540M140 115V200M200 115V200M260 115V200M320 115V200M380 115V200M440 115V200M500 115V200" fill="none" stroke="#d8d8d8" stroke-width="3"/><path d="M296 116L320 144L297 161L324 183" fill="none" stroke="#ff2b2b" stroke-width="7"/><path d="M0 234H640" stroke="#262626" stroke-width="10"/>',
+    report: '<path d="M190 39H450V226H190Z" fill="#090909" stroke="#d8d8d8" stroke-width="2"/><path d="M226 76H415M226 101H400M226 126H390M226 151H370" stroke="#777" stroke-width="3"/><path d="M245 191L278 158L308 189L338 154L372 191" fill="none" stroke="#f2f2f2" stroke-width="3"/><path d="M363 62L421 120M421 62L363 120" stroke="#ff2b2b" stroke-width="7"/><path d="M105 226L180 202M535 226L460 202" stroke="#555" stroke-width="7"/>',
+    file: '<path d="M171 37H469V228H171Z" fill="#090909" stroke="#d8d8d8" stroke-width="2"/><path d="M216 78H414M216 105H414M216 132H414M216 159H345" stroke="#777" stroke-width="3"/><path d="M203 178L433 66" stroke="#ff2b2b" stroke-width="8"/><circle cx="430" cy="184" r="20" fill="none" stroke="#f2f2f2" stroke-width="3"/><path d="M418 184H442M430 172V196" stroke="#f2f2f2" stroke-width="2"/>',
+    door: '<path d="M211 226V51H429V226" fill="none" stroke="#f2f2f2" stroke-width="5"/><path d="M246 226V78H395V226Z" fill="#080808" stroke="#777" stroke-width="3"/><circle cx="375" cy="159" r="5" fill="#ff2b2b"/><path d="M248 226L394 78" stroke="#333" stroke-width="2"/><path d="M145 226H495" stroke="#777" stroke-width="4"/><path d="M282 228V210M358 228V210" stroke="#ff2b2b" stroke-width="5"/>',
+    home: '<path d="M170 135L320 48L470 135V222H170Z" fill="#080808" stroke="#f2f2f2" stroke-width="3"/><path d="M143 140L320 34L497 140" fill="none" stroke="#d8d8d8" stroke-width="5"/><path d="M280 222V154H360V222" fill="#000" stroke="#777" stroke-width="3"/><path d="M301 188H339" stroke="#ff2b2b" stroke-width="6"/><path d="M0 231H640" stroke="#333" stroke-width="3"/>'
+  };
+  return `<svg class="historia-ilustracion arte-${tipo}" viewBox="0 0 640 270" role="img" aria-label="${t('storySceneLabel')}" focusable="false">${cielo}${dibujos[tipo] || dibujos.field || dibujos.sign}</svg>`;
+}
+
+function mostrarHistoria(indice, desdeInicio = false) {
   const nivel = nivelCampana(indice);
   if (!nivel || indice >= guardado.campaign.unlocked) {
     mostrarCampaña();
     return;
   }
+  if (desdeInicio || app.historia !== indice) app.historiaDialogo = 0;
   app.historia = indice;
-  const nombre = getLanguage() === 'en' ? nivel.nombreEn : nivel.nombreEs;
-  const texto = getLanguage() === 'en' ? nivel.historiaEn : nivel.historiaEs;
+  const idioma = getLanguage();
+  const nombre = idioma === 'en' ? nivel.nombreEn : nivel.nombreEs;
   const acto = actoDe(indice);
-  const nombreActoTxt = getLanguage() === 'en' ? acto.nombreEn : acto.nombreEs;
+  const nombreActoTxt = idioma === 'en' ? acto.nombreEn : acto.nombreEs;
   const completado = (guardado.campaign.best[indice] || 0) > 0;
+  const escena = escenaNivel(indice, idioma);
+  const dialogoIndice = Math.min(app.historiaDialogo || 0, escena.dialogo.length - 1);
+  app.historiaDialogo = dialogoIndice;
+  const linea = escena.dialogo[dialogoIndice];
+  const haySiguiente = dialogoIndice < escena.dialogo.length - 1;
+  const etiquetaAccion = haySiguiente ? t('storyContinue') : (completado ? t('descendAgain') : t('descend'));
+  const accion = haySiguiente ? 'storyNext' : 'descend';
+  const dialogo = escena.esDialogo
+    ? `<section class="historia-caja" aria-live="polite">
+        <p class="historia-voz">${linea.speaker}</p>
+        <p class="historia-texto">${linea.text}</p>
+        <p class="historia-progreso">${t('storyProgress', { current: dialogoIndice + 1, total: escena.dialogo.length })}</p>
+      </section>`
+    : `<section class="historia-caja parte-campo"><p class="historia-voz">${linea.speaker}</p><p class="historia-texto">${linea.text}</p></section>`;
   ponerOverlay(`<div class="panel historia">
-    <p class="kicker">${t('actLabel', { n: acto.id, name: nombreActoTxt })} · ${t('levelCell', { n: indice + 1 })}</p>
-    <h2 class="historia-titulo">${nombre}</h2>
-    <p class="historia-dossier">${t('storyDossier')}</p>
-    <p class="historia-texto">${texto}</p>
-    <div class="acciones">
-      <button class="principal" type="button" data-accion="descend"><span>${completado ? t('descendAgain') : t('descend')}</span><kbd>↵</kbd></button>
-      <button type="button" data-accion="back"><span>${t('back')}</span><kbd>Esc</kbd></button>
+    <header class="historia-cabeza">
+      <div>
+        <p class="kicker">${t('actLabel', { n: acto.id, name: nombreActoTxt })} · ${t('levelCell', { n: indice + 1 })}</p>
+        <h2 class="historia-titulo">${nombre}</h2>
+        <p class="historia-dossier">${t('storyDossier')}</p>
+      </div>
+      ${botonVolver()}
+    </header>
+    <figure class="historia-escena">${arteHistoria(escena.arte)}<figcaption>${dosDigitos(indice + 1)} / ${NIVELES.length} · ${t('preview')}</figcaption></figure>
+    ${dialogo}
+    <div class="historia-acciones">
+      <button class="historia-marchar" type="button" data-accion="${accion}"><span>${etiquetaAccion}</span><kbd>↵</kbd></button>
+      ${escena.esDialogo && haySiguiente ? `<button class="historia-saltar" type="button" data-accion="storySkip">${t('storySkip')}</button>` : ''}
+      <button class="historia-volver" type="button" data-accion="back">${t('back')}<kbd>Esc</kbd></button>
     </div>
   </div>`);
   pantalla('story');
@@ -3485,11 +3644,11 @@ function ejecutar(nombre) {
     }
     if (app.pantalla === 'campaign') {
 
-      if (app.mapaSel === i) mostrarHistoria(i);
+      if (app.mapaSel === i) mostrarHistoria(i, true);
       else seleccionarNodoMapa(i);
       return;
     }
-    mostrarHistoria(i);
+    mostrarHistoria(i, true);
     return;
   }
   switch (nombre) {
@@ -3499,7 +3658,7 @@ function ejecutar(nombre) {
     case 'mapDescend': {
       const i = app.mapaSel;
       if (Number.isInteger(i) && i >= 0 && i < guardado.campaign.unlocked && i < NIVELES.length) {
-        mostrarHistoria(i);
+        mostrarHistoria(i, true);
       } else {
         audio.play('locked');
       }
@@ -3508,8 +3667,19 @@ function ejecutar(nombre) {
     case 'descend':
       if (app.historia !== null && app.historia !== undefined) empezarPartida('campaign', app.historia);
       return;
+    case 'storyNext': {
+      const escena = escenaNivel(app.historia, getLanguage());
+      if (!escena || app.historiaDialogo >= escena.dialogo.length - 1) return;
+      app.historiaDialogo += 1;
+      audio.play('dialog');
+      mostrarHistoria(app.historia);
+      return;
+    }
+    case 'storySkip':
+      if (app.historia !== null && app.historia !== undefined) empezarPartida('campaign', app.historia);
+      return;
     case 'nextLevel':
-      if (haySiguienteNivel()) mostrarHistoria(app.nivel + 1);
+      if (haySiguienteNivel()) mostrarHistoria(app.nivel + 1, true);
       return;
     case 'profile': mostrarPerfil(); return;
     case 'settings': mostrarAjustes(); return;
@@ -3689,7 +3859,7 @@ function accion(nombre, repetido = false, datos) {
     case 'confirm': activarFoco(); return;
     case 'restart':
       if (app.pantalla === 'won' && haySiguienteNivel()) {
-        mostrarHistoria(app.nivel + 1);
+        mostrarHistoria(app.nivel + 1, true);
         return;
       }
 
@@ -3801,7 +3971,7 @@ function mostrarRuta(ruta) {
   if (ruta.tipo === 'campaign-level') {
     const i = ruta.nivel;
     if (Number.isInteger(i) && i >= 0 && i < NIVELES.length) {
-      if (i < guardado.campaign.unlocked) { mostrarHistoria(i); return; }
+      if (i < guardado.campaign.unlocked) { mostrarHistoria(i, true); return; }
       mostrarCampaña();
       return;
     }

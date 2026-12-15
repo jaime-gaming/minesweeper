@@ -2,6 +2,7 @@
 let ctx = null;
 let master = null;
 let musicGain = null;
+let sfxGain = null;
 let noiseBuf = null;
 let roto = false;
 let nivelMusica = 1;
@@ -22,8 +23,11 @@ function build() {
     master.gain.value = audio.enabled ? 0.15 : 0;
     musicGain = ctx.createGain();
     musicGain.gain.value = GANANCIA_MUSICA * nivelMusica;
+    sfxGain = ctx.createGain();
+    sfxGain.gain.value = 0.9;
 
     musicGain.connect(master);
+    sfxGain.connect(master);
     if (typeof ctx.createDynamicsCompressor === 'function') {
       const compresor = ctx.createDynamicsCompressor();
       compresor.threshold.value = -20;
@@ -71,7 +75,7 @@ function tono(freq, dur, opts = {}) {
   gan.gain.setValueAtTime(volumen, t0 + dur - salida);
   gan.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-  osc.connect(gan).connect(master);
+  osc.connect(gan).connect(sfxGain || master);
   osc.start(t0);
   osc.stop(t0 + dur + 0.02);
 }
@@ -95,7 +99,7 @@ function ruido(dur, opts = {}) {
   gan.gain.exponentialRampToValueAtTime(volumen, t0 + ataque);
   gan.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-  src.connect(filtro).connect(gan).connect(master);
+  src.connect(filtro).connect(gan).connect(sfxGain || master);
   src.start(t0);
   src.stop(t0 + dur + 0.02);
 }
@@ -209,20 +213,21 @@ const SONIDOS = {
 
   reveal({ size = 1 } = {}) {
     const n = Math.min(8, Math.max(1, size | 0));
-    const base = 340 + n * 28;
-    tono(base, 0.035, { tipo: 'square', vol: 0.085 });
-    if (n >= 4) tono(base * 1.5, 0.03, { tipo: 'sine', vol: 0.06, delay: 0.03 });
+    const base = 300 + n * 25;
+    tono(base, 0.055, { tipo: 'triangle', vol: 0.075, fin: base * 0.82, release: 0.03 });
+    tono(base * 1.98, 0.026, { tipo: 'sine', vol: 0.025, delay: 0.008 });
+    if (n >= 4) tono(base * 1.5, 0.045, { tipo: 'sine', vol: 0.035, delay: 0.025, fin: base * 1.25 });
   },
   chord() {
-    tono(430, 0.03, { tipo: 'square', vol: 0.075 });
-    tono(560, 0.035, { tipo: 'square', vol: 0.08, delay: 0.035 });
+    tono(392, 0.065, { tipo: 'triangle', vol: 0.07, fin: 440 });
+    tono(587, 0.07, { tipo: 'sine', vol: 0.045, delay: 0.045 });
   },
   flag() {
-    tono(720, 0.04, { tipo: 'square', vol: 0.12 });
-    tono(1080, 0.03, { tipo: 'sine', vol: 0.07, delay: 0.025 });
+    tono(190, 0.085, { tipo: 'triangle', vol: 0.13, fin: 118, release: 0.05 });
+    tono(840, 0.045, { tipo: 'sine', vol: 0.035, delay: 0.018, fin: 1040 });
   },
   unflag() {
-    tono(540, 0.035, { tipo: 'square', vol: 0.09, fin: 430 });
+    tono(330, 0.07, { tipo: 'triangle', vol: 0.08, fin: 210, release: 0.05 });
   },
   boom() {
     const c = ctx;
@@ -231,9 +236,9 @@ const SONIDOS = {
       try {
         const src = c.createBufferSource();
         const gan = c.createGain();
-        gan.gain.value = 1.55;
+        gan.gain.value = 1.25;
         src.buffer = buf;
-        src.connect(gan).connect(master);
+        src.connect(gan).connect(sfxGain || master);
         src.start(c.currentTime + 0.001);
         return;
       } catch (err) {
@@ -243,7 +248,11 @@ const SONIDOS = {
     boomSintetico();
   },
   ui() {
-    tono(460, 0.028, { tipo: 'square', vol: 0.07 });
+    tono(440, 0.035, { tipo: 'sine', vol: 0.035, fin: 520 });
+  },
+  dialog() {
+    tono(520, 0.075, { tipo: 'sine', vol: 0.045, fin: 620 });
+    tono(780, 0.06, { tipo: 'triangle', vol: 0.018, delay: 0.025 });
   },
   locked() {
     tono(120, 0.075, { tipo: 'triangle', vol: 0.12, fin: 95 });
