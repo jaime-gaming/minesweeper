@@ -1,6 +1,7 @@
 
 import fs from 'node:fs';
 import { Tablero } from '../js/board.js';
+import { Game } from '../js/engine.js';
 import {
   DIFICULTADES,
   LIMITES_PERSONALIZADA,
@@ -56,9 +57,10 @@ function tableroConMinas(filas, columnas, minasIdx) {
 
 process.stdout.write('dificultades\n');
 
-prueba('hay exactamente tres dificultades', () => {
-  afirma(DIFICULTADES.length === 3, 'deben ser tres');
-  afirma(esDificultadFija('beginner') && esDificultadFija('intermediate') && esDificultadFija('expert'), 'ids fijos');
+prueba('hay seis dificultades fijas, incluida la más difícil', () => {
+  afirma(DIFICULTADES.length === 6, 'deben ser seis');
+  afirma(esDificultadFija('beginner') && esDificultadFija('intermediate') && esDificultadFija('expert'), 'ids originales');
+  afirma(esDificultadFija('master') && esDificultadFija('nightmare') && esDificultadFija('void'), 'ids nuevos');
 });
 
 prueba('los tableros fijos son coherentes', () => {
@@ -69,6 +71,65 @@ prueba('los tableros fijos son coherentes', () => {
   }
   const expert = dificultadPorId('expert');
   afirma(expert.filas === 16 && expert.columnas === 30 && expert.minas === 99, 'experto clásico');
+});
+
+prueba('Master, Nightmare y - escalan hasta el tablero más exigente', () => {
+  const master = dificultadPorId('master');
+  const nightmare = dificultadPorId('nightmare');
+  const voidMode = dificultadPorId('void');
+  afirma(master.filas === 20 && master.columnas === 30 && master.minas === 150, 'Master 30 × 20 / 150');
+  afirma(nightmare.filas === 24 && nightmare.columnas === 30 && nightmare.minas === 210, 'Nightmare 30 × 24 / 210');
+  afirma(voidMode.filas === 30 && voidMode.columnas === 30 && voidMode.minas === 360, '- 30 × 30 / 360');
+  afirma(voidMode.minas > nightmare.minas && voidMode.filas * voidMode.columnas > nightmare.filas * nightmare.columnas, '- es la más grande y tiene más minas');
+  afirma([master, nightmare, voidMode].every((d) => d.minas < d.filas * d.columnas), 'hay celdas seguras');
+});
+
+prueba('la cuenta atrás derrota al agotarse y se congela al pausar', () => {
+  const eventos = [];
+  const juego = new Game({ filas: 5, columnas: 5, minas: 5, cuentaAtrasMs: 100 }, (tipo) => eventos.push(tipo));
+  juego.estado = 'jugando';
+  juego.tablero.sembradas = true;
+  juego.update(50);
+  afirma(juego.estado === 'jugando' && juego.tiempoRestanteMs === 50, 'queda medio tiempo');
+  juego.pausado = true;
+  juego.update(100);
+  afirma(juego.estado === 'jugando' && juego.tiempoRestanteMs === 50, 'pausar no consume tiempo');
+  juego.pausado = false;
+  juego.update(60);
+  afirma(juego.estado === 'perdido' && juego.tiempoRestanteMs === 0, 'derrota exacta al llegar a cero');
+  afirma(eventos.includes('timeout'), 'emite el evento timeout');
+});
+
+prueba('el modificador sin banderas rechaza banderas', () => {
+  const juego = new Game({ filas: 5, columnas: 5, minas: 5, sinBanderas: true });
+  juego.estado = 'jugando';
+  juego.tablero.estado = 'jugando';
+  juego.tablero.sembradas = true;
+  juego.alternarBanderaEn(0, 0);
+  afirma(juego.tablero.celdas[0].bandera === false, 'la bandera queda deshabilitada');
+});
+
+prueba('el modificador primer clic puede estallar en el primer movimiento', () => {
+  let huboImpacto = false;
+  for (let semilla = 1; semilla <= 120 && !huboImpacto; semilla += 1) {
+    const tablero = new Tablero({ filas: 9, columnas: 9, minas: 10, sinProteccion: true }, mulberry32(semilla));
+    huboImpacto = tablero.revelar(0).explosion === 0;
+  }
+  afirma(huboImpacto, 'la protección inicial debe estar desactivada en este modificador');
+});
+
+prueba('el modificador sin acordes impide revelar vecinos de un número', () => {
+  const juego = new Game({ filas: 5, columnas: 5, minas: 5, sinAcordes: true });
+  juego.estado = 'jugando';
+  juego.tablero.estado = 'jugando';
+  juego.tablero.sembradas = true;
+  juego.tablero.celdas[12].revelada = true;
+  juego.tablero.celdas[12].adj = 1;
+  juego.tablero.celdas[7].mina = true;
+  juego.tablero.celdas[7].bandera = true;
+  juego.tablero.banderas = 1;
+  juego.pulsar(2, 2);
+  afirma(juego.tablero.celdas[11].revelada === false, 'las casillas vecinas siguen cerradas');
 });
 
 prueba('la personalizada respeta los límites', () => {
@@ -292,6 +353,32 @@ prueba('la campaña alterna viñetas y escenas con diálogo bilingüe', () => {
   afirma(inglesa.dialogo[0].text !== dialogada.dialogo[0].text && inglesa.dialogo[0].speaker === 'RECRUIT', 'diálogo traducido');
   afirma(!narrada.esDialogo && narrada.dialogo[0].text === NIVELES[1].historiaEs, 'parte narrado para niveles de transición');
   afirma(escenaNivel(99) === null, 'no hay escena fuera de campaña');
+});
+
+prueba('los cuatro audios de Modificadores están presentes', () => {
+  for (const nombre of ['IntroMod.ogg', 'HardMod.ogg', 'WinMod.ogg', 'DeathMod.ogg']) {
+    const archivo = new URL(`../audio/${nombre}`, import.meta.url);
+    afirma(fs.existsSync(archivo), `falta audio/${nombre}`);
+    afirma(fs.statSync(archivo).size > 1000, `audio/${nombre} vacío`);
+  }
+});
+
+prueba('el sello de lore existe, pero no se publica ni aparece en la interfaz', () => {
+  const archivo = new URL('../lore/hardmod-sigil.svg', import.meta.url);
+  afirma(fs.existsSync(archivo), 'falta el sello de lore');
+  afirma(fs.readFileSync(new URL('../.assetsignore', import.meta.url), 'utf8').includes('/lore/'), 'la carpeta de lore debe quedar fuera de la publicación');
+  for (const ruta of ['../index.html', '../styles.css', '../js/main.js']) {
+    afirma(!fs.readFileSync(new URL(ruta, import.meta.url), 'utf8').includes('hardmod-sigil'), `la interfaz enlaza el sello desde ${ruta}`);
+  }
+});
+
+prueba('HardMod mantiene su bucle sonoro y golpea la reentrada musical', () => {
+  const audio = fs.readFileSync(new URL('../js/audio.js', import.meta.url), 'utf8');
+  const juego = fs.readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  afirma(/hardMod:\s*\{[^}]*bucle:\s*true[^}]*vol:\s*0\.68[^}]*fundidoBucle:\s*1\.45/.test(audio), 'HardMod debe sonar más alto y enlazar el bucle con fundido');
+  afirma(audio.includes('pulsoHard(intensidad') && audio.includes('retornoHard()'), 'faltan los golpes propios de HardMod');
+  afirma(juego.includes('audio.retornoHard();') && juego.includes('audio.pulsoHard(audioFrame.transiente);'), 'los golpes no siguen el pulso y la vuelta de la pista');
+  afirma(juego.includes('fxHard.horaAnterior = null;'), 'reiniciar Hard debe volver a sincronizar la pista y su animación');
 });
 
 process.stdout.write('idiomas\n');

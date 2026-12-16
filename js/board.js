@@ -16,6 +16,7 @@ export class Tablero {
     this.total = total;
     this.minas = minas;
     this.rng = typeof rng === 'function' ? rng : Math.random;
+    this.sinProteccion = Boolean(cfg && cfg.sinProteccion);
 
     this.celdas = Array.from({ length: total }, () => ({
       mina: false,
@@ -56,7 +57,7 @@ export class Tablero {
 
   sembrar(indiceSeguro) {
     if (this.sembradas) return;
-    const zonaSegura = new Set([indiceSeguro, ...this.vecinos(indiceSeguro)]);
+    const zonaSegura = this.sinProteccion ? new Set() : new Set([indiceSeguro, ...this.vecinos(indiceSeguro)]);
 
     let candidatas = [];
     for (let i = 0; i < this.total; i += 1) {
