@@ -63,6 +63,12 @@ prueba('páginas con scroll arriba y páginas cortas centradas', () => {
   afirma(/#overlay\.scrollable\s*>\s*\.panel\s*\{[^}]*margin-block:\s*0;/.test(estilos), 'los paneles largos deben empezar arriba');
 });
 
+prueba('la cabecera ocupa el borde superior sin desplazar la app', () => {
+  const estilos = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  afirma(/#app\s*\{[^}]*inset:\s*0;[^}]*padding:\s*\n\s*0/.test(estilos), 'la app no debe añadir un hueco sobre la cabecera');
+  afirma(/#topbar\s*\{[^}]*padding-top:\s*max\(6px,\s*env\(safe-area-inset-top\)\)/.test(estilos), 'la cabecera debe respetar el área segura del dispositivo');
+});
+
 prueba('hay cinco dificultades clásicas y Hard es la única dificultad final', () => {
   afirma(DIFICULTADES.length === 5, 'deben quedar cinco dificultades clásicas');
   afirma(esDificultadFija('beginner') && esDificultadFija('intermediate') && esDificultadFija('expert'), 'ids originales');
@@ -393,6 +399,11 @@ prueba('español e inglés tienen las mismas claves', () => {
   const soloEn = en.filter((k) => !es.includes(k));
   afirma(soloEs.length === 0, `faltan en inglés: ${soloEs.join(', ')}`);
   afirma(soloEn.length === 0, `faltan en español: ${soloEn.join(', ')}`);
+});
+
+prueba('Hard se muestra como guion en español e inglés', () => {
+  const { esValores, enValores } = __testClaves();
+  afirma(esValores.hardModName === '-' && enValores.hardModName === '-', 'el nombre visible de Hard debe ser - en ambos idiomas');
 });
 
 prueba('ningún texto está vacío y los placeholders coinciden', () => {
