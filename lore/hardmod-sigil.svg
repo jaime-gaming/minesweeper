@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 500" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">The red threshold</title>
+  <desc id="desc">A dark, irregular ring crossed by fine pale meridians and red measuring strokes.</desc>
+  <defs>
+    <radialGradient id="void" cx="50%" cy="49%" r="72%">
+      <stop stop-color="#210405"/>
+      <stop offset="1" stop-color="#060304"/>
+    </radialGradient>
+    <clipPath id="ring">
+      <path d="M93 105C133 38 223 34 289 48c68 14 123 46 167 91 52 54 80 123 86 190 7 79-44 137-117 141-70 4-133-33-193-59-68-30-136-78-167-148-27-60-6-120 28-158Z"/>
+    </clipPath>
+  </defs>
+  <path fill="url(#void)" d="M0 0h600v500H0z"/>
+  <g opacity=".2" stroke="#753d40" stroke-width="1">
+    <path d="M0 16h600M0 28h600M0 40h600M0 52h600M0 64h600M0 76h600M0 88h600M0 100h600M0 112h600M0 124h600M0 136h600M0 148h600M0 160h600M0 172h600M0 184h600M0 196h600M0 208h600M0 220h600M0 232h600M0 244h600M0 256h600M0 268h600M0 280h600M0 292h600M0 304h600M0 316h600M0 328h600M0 340h600M0 352h600M0 364h600M0 376h600M0 388h600M0 400h600M0 412h600M0 424h600M0 436h600M0 448h600M0 460h600M0 472h600M0 484h600"/>
+  </g>
+  <g clip-path="url(#ring)" stroke="#a99b9c" stroke-width="1.2" opacity=".58">
+    <ellipse cx="300" cy="250" rx="247" ry="202" transform="rotate(22 300 250)"/>
+    <ellipse cx="300" cy="250" rx="222" ry="181" transform="rotate(22 300 250)"/>
+    <ellipse cx="300" cy="250" rx="197" ry="160" transform="rotate(22 300 250)"/>
+    <ellipse cx="300" cy="250" rx="172" ry="139" transform="rotate(22 300 250)"/>
+    <ellipse cx="300" cy="250" rx="147" ry="118" transform="rotate(22 300 250)"/>
+    <ellipse cx="300" cy="250" rx="122" ry="97" transform="rotate(22 300 250)"/>
+    <path d="M74 250h452M82 202l436 96M105 156l390 188M142 112l316 275M190 75l220 350M249 55l102 390M310 49l-8 402M371 61l-91 379M428 88 224 432M477 129 162 399M510 178 102 346M526 231 72 270"/>
+  </g>
+  <path d="M93 105C133 38 223 34 289 48c68 14 123 46 167 91 52 54 80 123 86 190 7 79-44 137-117 141-70 4-133-33-193-59-68-30-136-78-167-148-27-60-6-120 28-158Z" stroke="#e52d32" stroke-width="5"/>
+  <g stroke="#f02c32" stroke-width="2.4" stroke-linecap="square">
+    <path d="m144 82 76 85M264 24l17 112M398 40l-47 106M502 127l-96 61M540 257l-118-1M500 386l-98-65M394 469l-43-100M260 486l21-114M140 425l82-86M74 309l115-28M82 172l113 37"/>
+  </g>
+</svg>

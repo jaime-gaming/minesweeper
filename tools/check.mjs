@@ -1,6 +1,7 @@
 
 import fs from 'node:fs';
 import { Tablero } from '../js/board.js';
+import { Game } from '../js/engine.js';
 import {
   DIFICULTADES,
   LIMITES_PERSONALIZADA,
@@ -10,7 +11,7 @@ import {
   normalizarPersonalizada,
 } from '../js/presets.js';
 import { __testClaves, t, unitMinas } from '../js/i18n.js';
-import { ACTOS, NIVELES, configNivel, nivelCampana, actoDe } from '../js/campaign.js';
+import { ACTOS, NIVELES, configNivel, nivelCampana, actoDe, escenaNivel } from '../js/campaign.js';
 
 let fallos = 0;
 let pruebas = 0;
@@ -56,9 +57,23 @@ function tableroConMinas(filas, columnas, minasIdx) {
 
 process.stdout.write('dificultades\n');
 
-prueba('hay exactamente tres dificultades', () => {
-  afirma(DIFICULTADES.length === 3, 'deben ser tres');
-  afirma(esDificultadFija('beginner') && esDificultadFija('intermediate') && esDificultadFija('expert'), 'ids fijos');
+prueba('páginas con scroll arriba y páginas cortas centradas', () => {
+  const estilos = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  afirma(/\.panel\s*\{[^}]*margin:\s*auto 0;/.test(estilos), 'los paneles cortos deben centrarse verticalmente');
+  afirma(/#overlay\.scrollable\s*>\s*\.panel\s*\{[^}]*margin-block:\s*0;/.test(estilos), 'los paneles largos deben empezar arriba');
+});
+
+prueba('la cabecera ocupa el borde superior sin desplazar la app', () => {
+  const estilos = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  afirma(/#app\s*\{[^}]*inset:\s*0;[^}]*padding:\s*\n\s*0/.test(estilos), 'la app no debe añadir un hueco sobre la cabecera');
+  afirma(/#topbar\s*\{[^}]*padding-top:\s*max\(6px,\s*env\(safe-area-inset-top\)\)/.test(estilos), 'la cabecera debe respetar el área segura del dispositivo');
+});
+
+prueba('hay cinco dificultades clásicas y Hard es la única dificultad final', () => {
+  afirma(DIFICULTADES.length === 5, 'deben quedar cinco dificultades clásicas');
+  afirma(esDificultadFija('beginner') && esDificultadFija('intermediate') && esDificultadFija('expert'), 'ids originales');
+  afirma(esDificultadFija('master') && esDificultadFija('nightmare'), 'ids de alta dificultad');
+  afirma(!esDificultadFija('void') && !dificultadPorId('void'), 'Void/- ya no debe ser una dificultad separada');
 });
 
 prueba('los tableros fijos son coherentes', () => {
@@ -69,6 +84,62 @@ prueba('los tableros fijos son coherentes', () => {
   }
   const expert = dificultadPorId('expert');
   afirma(expert.filas === 16 && expert.columnas === 30 && expert.minas === 99, 'experto clásico');
+});
+
+prueba('Master y Nightmare escalan sin una dificultad - duplicada', () => {
+  const master = dificultadPorId('master');
+  const nightmare = dificultadPorId('nightmare');
+  afirma(master.filas === 20 && master.columnas === 30 && master.minas === 150, 'Master 30 × 20 / 150');
+  afirma(nightmare.filas === 24 && nightmare.columnas === 30 && nightmare.minas === 210, 'Nightmare 30 × 24 / 210');
+  afirma([master, nightmare].every((d) => d.minas < d.filas * d.columnas), 'hay celdas seguras');
+});
+
+prueba('la cuenta atrás derrota al agotarse y se congela al pausar', () => {
+  const eventos = [];
+  const juego = new Game({ filas: 5, columnas: 5, minas: 5, cuentaAtrasMs: 100 }, (tipo) => eventos.push(tipo));
+  juego.estado = 'jugando';
+  juego.tablero.sembradas = true;
+  juego.update(50);
+  afirma(juego.estado === 'jugando' && juego.tiempoRestanteMs === 50, 'queda medio tiempo');
+  juego.pausado = true;
+  juego.update(100);
+  afirma(juego.estado === 'jugando' && juego.tiempoRestanteMs === 50, 'pausar no consume tiempo');
+  juego.pausado = false;
+  juego.update(60);
+  afirma(juego.estado === 'perdido' && juego.tiempoRestanteMs === 0, 'derrota exacta al llegar a cero');
+  afirma(eventos.includes('timeout'), 'emite el evento timeout');
+});
+
+prueba('el modificador sin banderas rechaza banderas', () => {
+  const juego = new Game({ filas: 5, columnas: 5, minas: 5, sinBanderas: true });
+  juego.estado = 'jugando';
+  juego.tablero.estado = 'jugando';
+  juego.tablero.sembradas = true;
+  juego.alternarBanderaEn(0, 0);
+  afirma(juego.tablero.celdas[0].bandera === false, 'la bandera queda deshabilitada');
+});
+
+prueba('el modificador primer clic puede estallar en el primer movimiento', () => {
+  let huboImpacto = false;
+  for (let semilla = 1; semilla <= 120 && !huboImpacto; semilla += 1) {
+    const tablero = new Tablero({ filas: 9, columnas: 9, minas: 10, sinProteccion: true }, mulberry32(semilla));
+    huboImpacto = tablero.revelar(0).explosion === 0;
+  }
+  afirma(huboImpacto, 'la protección inicial debe estar desactivada en este modificador');
+});
+
+prueba('el modificador sin acordes impide revelar vecinos de un número', () => {
+  const juego = new Game({ filas: 5, columnas: 5, minas: 5, sinAcordes: true });
+  juego.estado = 'jugando';
+  juego.tablero.estado = 'jugando';
+  juego.tablero.sembradas = true;
+  juego.tablero.celdas[12].revelada = true;
+  juego.tablero.celdas[12].adj = 1;
+  juego.tablero.celdas[7].mina = true;
+  juego.tablero.celdas[7].bandera = true;
+  juego.tablero.banderas = 1;
+  juego.pulsar(2, 2);
+  afirma(juego.tablero.celdas[11].revelada === false, 'las casillas vecinas siguen cerradas');
 });
 
 prueba('la personalizada respeta los límites', () => {
@@ -283,6 +354,43 @@ prueba('cada nivel trae su línea de la historia en ES y EN', () => {
   }
 });
 
+prueba('la campaña alterna viñetas y escenas con diálogo bilingüe', () => {
+  const dialogada = escenaNivel(0, 'es');
+  const inglesa = escenaNivel(0, 'en');
+  const narrada = escenaNivel(1, 'es');
+  afirma(dialogada.esDialogo && dialogada.dialogo.length >= 2, 'escena inicial con varios turnos');
+  afirma(dialogada.arte === 'letter' && dialogada.dialogo[0].speaker === 'RECLUTA', 'escena y voz inicial');
+  afirma(inglesa.dialogo[0].text !== dialogada.dialogo[0].text && inglesa.dialogo[0].speaker === 'RECRUIT', 'diálogo traducido');
+  afirma(!narrada.esDialogo && narrada.dialogo[0].text === NIVELES[1].historiaEs, 'parte narrado para niveles de transición');
+  afirma(escenaNivel(99) === null, 'no hay escena fuera de campaña');
+});
+
+prueba('los cuatro audios de Modificadores están presentes', () => {
+  for (const nombre of ['IntroMod.ogg', 'HardMod.ogg', 'WinMod.ogg', 'DeathMod.ogg']) {
+    const archivo = new URL(`../audio/${nombre}`, import.meta.url);
+    afirma(fs.existsSync(archivo), `falta audio/${nombre}`);
+    afirma(fs.statSync(archivo).size > 1000, `audio/${nombre} vacío`);
+  }
+});
+
+prueba('el sello de lore existe, pero no se publica ni aparece en la interfaz', () => {
+  const archivo = new URL('../lore/hardmod-sigil.svg', import.meta.url);
+  afirma(fs.existsSync(archivo), 'falta el sello de lore');
+  afirma(fs.readFileSync(new URL('../.assetsignore', import.meta.url), 'utf8').includes('/lore/'), 'la carpeta de lore debe quedar fuera de la publicación');
+  for (const ruta of ['../index.html', '../styles.css', '../js/main.js']) {
+    afirma(!fs.readFileSync(new URL(ruta, import.meta.url), 'utf8').includes('hardmod-sigil'), `la interfaz enlaza el sello desde ${ruta}`);
+  }
+});
+
+prueba('HardMod mantiene su bucle sonoro y golpea la reentrada musical', () => {
+  const audio = fs.readFileSync(new URL('../js/audio.js', import.meta.url), 'utf8');
+  const juego = fs.readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+  afirma(/hardMod:\s*\{[^}]*bucle:\s*true[^}]*vol:\s*0\.68[^}]*fundidoBucle:\s*1\.45/.test(audio), 'HardMod debe sonar más alto y enlazar el bucle con fundido');
+  afirma(audio.includes('pulsoHard(intensidad') && audio.includes('retornoHard()'), 'faltan los golpes propios de HardMod');
+  afirma(juego.includes('audio.retornoHard();') && juego.includes('audio.pulsoHard(audioFrame.transiente);'), 'los golpes no siguen el pulso y la vuelta de la pista');
+  afirma(juego.includes('fxHard.horaAnterior = null;'), 'reiniciar Hard debe volver a sincronizar la pista y su animación');
+});
+
 process.stdout.write('idiomas\n');
 
 prueba('español e inglés tienen las mismas claves', () => {
@@ -291,6 +399,11 @@ prueba('español e inglés tienen las mismas claves', () => {
   const soloEn = en.filter((k) => !es.includes(k));
   afirma(soloEs.length === 0, `faltan en inglés: ${soloEs.join(', ')}`);
   afirma(soloEn.length === 0, `faltan en español: ${soloEn.join(', ')}`);
+});
+
+prueba('Hard se muestra como guion en español e inglés', () => {
+  const { esValores, enValores } = __testClaves();
+  afirma(esValores.hardModName === '-' && enValores.hardModName === '-', 'el nombre visible de Hard debe ser - en ambos idiomas');
 });
 
 prueba('ningún texto está vacío y los placeholders coinciden', () => {

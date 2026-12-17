@@ -5,6 +5,24 @@ import path from 'node:path';
 
 const RAIZ = process.argv[3] ? path.resolve(process.argv[3]) : process.cwd();
 const PUERTO = Number(process.argv[2] || 8123);
+const PREVIEW_COMPLETA = process.env.MINESWEEPER_PREVIEW_COMPLETA === '1';
+const DATOS_PREVIEW = `<script>
+(() => {
+  const dificultad = ['beginner', 'intermediate', 'expert', 'master', 'nightmare', 'void'];
+  const best = Object.fromEntries(dificultad.map((id, i) => [id, 72000 + i * 12000]));
+  const campaignBest = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i, 90000 + i * 3000]));
+  localStorage.setItem('minesweeper.v1', JSON.stringify({
+    best,
+    stats: { games: 36, wins: 36, streak: 12, bestStreak: 18, timeMs: 2280000 },
+    campaign: { unlocked: 30, best: campaignBest },
+  }));
+})();
+</script>`;
+
+function prepararHtml(destino, datos) {
+  if (!PREVIEW_COMPLETA || path.extname(destino) !== '.html') return datos;
+  return Buffer.from(datos.toString('utf8').replace('<script src="minesweeper.js', `${DATOS_PREVIEW}\n  <script src="minesweeper.js`));
+}
 
 const TIPOS = {
   '.html': 'text/html; charset=utf-8',
@@ -15,6 +33,7 @@ const TIPOS = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
   '.m4a': 'audio/mp4',
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8',
@@ -65,7 +84,7 @@ const servidor = http.createServer((peticion, respuesta) => {
     const marca = new Date().toISOString().slice(11, 19);
     if (!err) {
       process.stdout.write(`${marca} 200 ${rutaOriginal}${url.search}\n`);
-      responder(respuesta, 200, destino, peticion.method === 'HEAD' ? '' : datos);
+      responder(respuesta, 200, destino, peticion.method === 'HEAD' ? '' : prepararHtml(destino, datos));
       return;
     }
 
@@ -77,7 +96,7 @@ const servidor = http.createServer((peticion, respuesta) => {
       fs.readFile(index, (fallo, contenido) => {
         process.stdout.write(`${marca} ${fallo ? 404 : 200} ${rutaOriginal}${url.search} (fallback)\n`);
         if (fallo) respuesta.writeHead(404).end('no está');
-        else responder(respuesta, 200, index, peticion.method === 'HEAD' ? '' : contenido);
+        else responder(respuesta, 200, index, peticion.method === 'HEAD' ? '' : prepararHtml(index, contenido));
       });
       return;
     }
@@ -88,5 +107,6 @@ const servidor = http.createServer((peticion, respuesta) => {
 });
 
 servidor.listen(PUERTO, '0.0.0.0', () => {
-  process.stdout.write(`sirviendo ${RAIZ} en http://0.0.0.0:${PUERTO} (base /minesweeper/, sin caché)\n`);
+  const etiqueta = PREVIEW_COMPLETA ? ' · progreso completo de Arena' : '';
+  process.stdout.write(`sirviendo ${RAIZ} en http://0.0.0.0:${PUERTO} (base /minesweeper/, sin caché${etiqueta})\n`);
 });

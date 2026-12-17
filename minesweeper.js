@@ -22,6 +22,7 @@ class Tablero {
     this.total = total;
     this.minas = minas;
     this.rng = typeof rng === 'function' ? rng : Math.random;
+    this.sinProteccion = Boolean(cfg && cfg.sinProteccion);
 
     this.celdas = Array.from({ length: total }, () => ({
       mina: false,
@@ -62,7 +63,7 @@ class Tablero {
 
   sembrar(indiceSeguro) {
     if (this.sembradas) return;
-    const zonaSegura = new Set([indiceSeguro, ...this.vecinos(indiceSeguro)]);
+    const zonaSegura = this.sinProteccion ? new Set() : new Set([indiceSeguro, ...this.vecinos(indiceSeguro)]);
 
     let candidatas = [];
     for (let i = 0; i < this.total; i += 1) {
@@ -257,6 +258,8 @@ const DIFICULTADES = [
   { id: 'beginner', filas: 9, columnas: 9, minas: 10 },
   { id: 'intermediate', filas: 16, columnas: 16, minas: 40 },
   { id: 'expert', filas: 16, columnas: 30, minas: 99 },
+  { id: 'master', filas: 20, columnas: 30, minas: 150 },
+  { id: 'nightmare', filas: 24, columnas: 30, minas: 210 },
 ];
 
 const DIFICULTAD_POR_DEFECTO = 'beginner';
@@ -311,10 +314,27 @@ function esDificultadFija(id) {
 let ctx = null;
 let master = null;
 let musicGain = null;
+let musicAnalyser = null;
+let analyserBins = null;
+let analyserWave = null;
+let visualizadorBins = null;
+let sfxGain = null;
 let noiseBuf = null;
 let roto = false;
 let nivelMusica = 1;
 const GANANCIA_MUSICA = 1.3;
+const BANDAS_VISUALES = 32;
+const lecturaMusica = { nivel: 0, graves: 0, medios: 0, agudos: 0, transiente: 0, espectro: null };
+let rmsAnterior = 0;
+let gravesAnterior = 0;
+
+function limite01(valor) {
+  return Math.max(0, Math.min(1, valor));
+}
+
+function seguir(actual, objetivo, ataque = 0.42, salida = 0.12) {
+  return actual + (objetivo - actual) * (objetivo > actual ? ataque : salida);
+}
 
 function build() {
   if (ctx) return ctx;
@@ -331,8 +351,23 @@ function build() {
     master.gain.value = audio.enabled ? 0.15 : 0;
     musicGain = ctx.createGain();
     musicGain.gain.value = GANANCIA_MUSICA * nivelMusica;
+    musicAnalyser = ctx.createAnalyser();
+    musicAnalyser.fftSize = 4096;
+    musicAnalyser.smoothingTimeConstant = 0.55;
+    musicAnalyser.minDecibels = -88;
+    musicAnalyser.maxDecibels = -18;
+    analyserBins = new Uint8Array(musicAnalyser.frequencyBinCount);
+    analyserWave = new Uint8Array(musicAnalyser.fftSize);
+    visualizadorBins = new Float32Array(BANDAS_VISUALES);
+    lecturaMusica.espectro = visualizadorBins;
+    rmsAnterior = 0;
+    gravesAnterior = 0;
+    sfxGain = ctx.createGain();
+    sfxGain.gain.value = 0.9;
 
+    musicAnalyser.connect(musicGain);
     musicGain.connect(master);
+    sfxGain.connect(master);
     if (typeof ctx.createDynamicsCompressor === 'function') {
       const compresor = ctx.createDynamicsCompressor();
       compresor.threshold.value = -20;
@@ -380,7 +415,7 @@ function tono(freq, dur, opts = {}) {
   gan.gain.setValueAtTime(volumen, t0 + dur - salida);
   gan.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-  osc.connect(gan).connect(master);
+  osc.connect(gan).connect(sfxGain || master);
   osc.start(t0);
   osc.stop(t0 + dur + 0.02);
 }
@@ -404,7 +439,7 @@ function ruido(dur, opts = {}) {
   gan.gain.exponentialRampToValueAtTime(volumen, t0 + ataque);
   gan.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
-  src.connect(filtro).connect(gan).connect(master);
+  src.connect(filtro).connect(gan).connect(sfxGain || master);
   src.start(t0);
   src.stop(t0 + dur + 0.02);
 }
@@ -428,6 +463,10 @@ const MUSICA = {
   ambience: { url: 'audio/Ambience.mp3', bucle: true, vol: 0.32 },
   win: { url: 'audio/Win.mp3', bucle: false, vol: 1 },
   death: { url: 'audio/Death.mp3', bucle: false, vol: 1 },
+  introMod: { url: 'audio/IntroMod.ogg', bucle: false, vol: 1 },
+  hardMod: { url: 'audio/HardMod.ogg', bucle: true, vol: 0.68, fundidoBucle: 1.45 },
+  winMod: { url: 'audio/WinMod.ogg', bucle: false, vol: 1.15 },
+  deathMod: { url: 'audio/DeathMod.ogg', bucle: false, vol: 1.7 },
 };
 
 const EFECTOS = {
@@ -457,6 +496,24 @@ function precargarEfectos() {
 }
 
 const buffersMusica = new Map();
+const iniciosBucle = new Map();
+
+function prepararBucleSuave(buffer, duracionFundido) {
+  const muestras = Math.max(1, Math.min(Math.floor(duracionFundido * buffer.sampleRate), Math.floor(buffer.length / 8)));
+  for (let canal = 0; canal < buffer.numberOfChannels; canal += 1) {
+    const datos = buffer.getChannelData(canal);
+    const inicio = buffer.length - muestras;
+    for (let i = 0; i < muestras; i += 1) {
+      const p = i / Math.max(1, muestras - 1);
+      const mezclaInicio = Math.sin(p * Math.PI / 2);
+      const mezclaFinal = Math.cos(p * Math.PI / 2);
+      const final = inicio + i;
+      datos[final] = datos[final] * mezclaFinal + datos[i] * mezclaInicio;
+    }
+  }
+  return muestras / buffer.sampleRate;
+}
+
 let actual = null;
 let solicitada = null;
 let generacion = 0;
@@ -470,7 +527,12 @@ function cargarMusica(nombre) {
       if (!r.ok) throw new Error(`audio ${r.status}`);
       return r.arrayBuffer();
     })
-    .then((ab) => c.decodeAudioData(ab));
+    .then((ab) => c.decodeAudioData(ab))
+    .then((buf) => {
+      const fundidoBucle = MUSICA[nombre].fundidoBucle;
+      if (fundidoBucle) iniciosBucle.set(nombre, prepararBucleSuave(buf, fundidoBucle));
+      return buf;
+    });
   buffersMusica.set(nombre, promesa);
   promesa.catch(() => buffersMusica.delete(nombre));
   return promesa;
@@ -501,13 +563,22 @@ function detenerMusicaActual(fade = 0.35) {
 }
 
 let precargaHecha = false;
+let precargaModHecha = false;
 function precargarTodo() {
   if (precargaHecha) return;
   const c = build();
   if (!c || typeof fetch !== 'function') return;
   precargaHecha = true;
-  for (const nombre of Object.keys(MUSICA)) cargarMusica(nombre);
+  for (const nombre of Object.keys(MUSICA).filter((n) => !n.endsWith('Mod'))) cargarMusica(nombre);
   precargarEfectos();
+}
+
+function precargarModificadores() {
+  if (precargaModHecha) return;
+  const c = build();
+  if (!c || typeof fetch !== 'function') return;
+  precargaModHecha = true;
+  for (const nombre of Object.keys(MUSICA).filter((n) => n.endsWith('Mod'))) cargarMusica(nombre);
 }
 
 const SONIDOS = {
@@ -518,20 +589,21 @@ const SONIDOS = {
 
   reveal({ size = 1 } = {}) {
     const n = Math.min(8, Math.max(1, size | 0));
-    const base = 340 + n * 28;
-    tono(base, 0.035, { tipo: 'square', vol: 0.085 });
-    if (n >= 4) tono(base * 1.5, 0.03, { tipo: 'sine', vol: 0.06, delay: 0.03 });
+    const base = 300 + n * 25;
+    tono(base, 0.055, { tipo: 'triangle', vol: 0.075, fin: base * 0.82, release: 0.03 });
+    tono(base * 1.98, 0.026, { tipo: 'sine', vol: 0.025, delay: 0.008 });
+    if (n >= 4) tono(base * 1.5, 0.045, { tipo: 'sine', vol: 0.035, delay: 0.025, fin: base * 1.25 });
   },
   chord() {
-    tono(430, 0.03, { tipo: 'square', vol: 0.075 });
-    tono(560, 0.035, { tipo: 'square', vol: 0.08, delay: 0.035 });
+    tono(392, 0.065, { tipo: 'triangle', vol: 0.07, fin: 440 });
+    tono(587, 0.07, { tipo: 'sine', vol: 0.045, delay: 0.045 });
   },
   flag() {
-    tono(720, 0.04, { tipo: 'square', vol: 0.12 });
-    tono(1080, 0.03, { tipo: 'sine', vol: 0.07, delay: 0.025 });
+    tono(190, 0.085, { tipo: 'triangle', vol: 0.13, fin: 118, release: 0.05 });
+    tono(840, 0.045, { tipo: 'sine', vol: 0.035, delay: 0.018, fin: 1040 });
   },
   unflag() {
-    tono(540, 0.035, { tipo: 'square', vol: 0.09, fin: 430 });
+    tono(330, 0.07, { tipo: 'triangle', vol: 0.08, fin: 210, release: 0.05 });
   },
   boom() {
     const c = ctx;
@@ -540,9 +612,9 @@ const SONIDOS = {
       try {
         const src = c.createBufferSource();
         const gan = c.createGain();
-        gan.gain.value = 1.55;
+        gan.gain.value = 1.25;
         src.buffer = buf;
-        src.connect(gan).connect(master);
+        src.connect(gan).connect(sfxGain || master);
         src.start(c.currentTime + 0.001);
         return;
       } catch (err) {
@@ -552,7 +624,11 @@ const SONIDOS = {
     boomSintetico();
   },
   ui() {
-    tono(460, 0.028, { tipo: 'square', vol: 0.07 });
+    tono(440, 0.035, { tipo: 'sine', vol: 0.035, fin: 520 });
+  },
+  dialog() {
+    tono(520, 0.075, { tipo: 'sine', vol: 0.045, fin: 620 });
+    tono(780, 0.06, { tipo: 'triangle', vol: 0.018, delay: 0.025 });
   },
   locked() {
     tono(120, 0.075, { tipo: 'triangle', vol: 0.12, fin: 95 });
@@ -602,39 +678,134 @@ const audio = {
   },
 
   precargar: precargarTodo,
+  precargarModificadores,
 
-  musica(nombre, retardoMs = 0, fundido = 1.2) {
-    if (!this.enabled || !MUSICA[nombre]) return;
-    if (actual && actual.nombre === nombre) return;
-    if (solicitada === nombre) return;
+  musica(nombre, retardoMs = 0, fundido = 1.2, alTerminar = null) {
+    if (!this.enabled || !MUSICA[nombre]) return Promise.resolve(null);
+    if (actual && actual.nombre === nombre) return Promise.resolve(actual.inicio);
+    if (solicitada === nombre) return Promise.resolve(null);
     const c = build();
-    if (!c) return;
+    if (!c) return Promise.resolve(null);
     detenerMusicaActual(0.85);
     const gen = generacion;
     solicitada = nombre;
     const cfg = MUSICA[nombre];
-    cargarMusica(nombre).then((buf) => {
-      if (gen !== generacion) return;
+    return cargarMusica(nombre).then((buf) => {
+      if (gen !== generacion) return null;
       if (!this.enabled) {
         if (solicitada === nombre) solicitada = null;
-        return;
+        return null;
       }
       const gan = c.createGain();
       gan.gain.setValueAtTime(0.0001, c.currentTime);
       gan.gain.exponentialRampToValueAtTime(Math.max(0.02, cfg.vol ?? 1), c.currentTime + Math.max(0.05, fundido));
       const src = c.createBufferSource();
+      const inicio = c.currentTime + Math.max(0, retardoMs) / 1000;
       src.buffer = buf;
       src.loop = !!cfg.bucle;
-      src.connect(gan).connect(musicGain);
+      if (src.loop && iniciosBucle.has(nombre)) {
+        src.loopStart = iniciosBucle.get(nombre);
+        src.loopEnd = buf.duration;
+      }
+      src.connect(gan).connect(musicAnalyser || musicGain);
       src.addEventListener('ended', () => {
-        if (actual && actual.src === src) actual = null;
+        if (actual && actual.src === src) {
+          actual = null;
+          if (typeof alTerminar === 'function') alTerminar(nombre);
+        }
       });
-      src.start(c.currentTime + Math.max(0, retardoMs) / 1000);
+      src.start(inicio);
       solicitada = null;
-      actual = { src, gan, nombre };
+      actual = { src, gan, nombre, inicio, duracion: buf.duration };
+      return inicio;
     }).catch(() => {
       if (solicitada === nombre) solicitada = null;
+      return null;
     });
+  },
+
+  duracionMusica(nombre) {
+    if (!MUSICA[nombre]) return Promise.resolve(0);
+    return cargarMusica(nombre).then((buf) => buf.duration).catch(() => 0);
+  },
+
+  tiempoMusica(nombre) {
+    if (!ctx || !actual || actual.nombre !== nombre) return null;
+    const elapsed = Math.max(0, ctx.currentTime - actual.inicio);
+    if (!actual.src.loop || !(actual.duracion > 0)) return elapsed;
+    if (elapsed < actual.duracion) return elapsed;
+    const inicio = Math.max(0, Number(actual.src.loopStart) || 0);
+    const vuelta = Math.max(0.01, actual.duracion - inicio);
+    return inicio + ((elapsed - actual.duracion) % vuelta);
+  },
+
+  nivelMusica() {
+    if (!musicAnalyser || !analyserBins || !analyserWave || !visualizadorBins) {
+      lecturaMusica.nivel = 0;
+      lecturaMusica.graves = 0;
+      lecturaMusica.medios = 0;
+      lecturaMusica.agudos = 0;
+      lecturaMusica.transiente = 0;
+      lecturaMusica.espectro = null;
+      return lecturaMusica;
+    }
+
+    musicAnalyser.getByteFrequencyData(analyserBins);
+    analyserWave.fill(128);
+    musicAnalyser.getByteTimeDomainData(analyserWave);
+    const anchoBin = ctx.sampleRate / musicAnalyser.fftSize;
+    const energiaBanda = (desdeHz, hastaHz) => {
+      const desde = Math.max(1, Math.floor(desdeHz / anchoBin));
+      const hasta = Math.min(analyserBins.length, Math.ceil(hastaHz / anchoBin));
+      let suma = 0;
+      const rangoDb = musicAnalyser.maxDecibels - musicAnalyser.minDecibels;
+      for (let i = desde; i < hasta; i += 1) {
+        const db = musicAnalyser.minDecibels + (analyserBins[i] / 255) * rangoDb;
+        const amplitud = 10 ** (db / 20);
+        suma += amplitud * amplitud;
+      }
+      return hasta > desde ? Math.sqrt(suma / (hasta - desde)) : 0;
+    };
+
+    let sumaWave = 0;
+    for (let i = 0; i < analyserWave.length; i += 1) {
+      const muestra = (analyserWave[i] - 128) / 128;
+      sumaWave += muestra * muestra;
+    }
+    const rms = Math.sqrt(sumaWave / analyserWave.length);
+    const gravesRaw = energiaBanda(38, 170);
+    const mediosRaw = energiaBanda(170, 2200);
+    const agudosRaw = energiaBanda(2200, 10000);
+    const nivelRaw = limite01(Math.max(rms * 2.6, (gravesRaw * 1.25 + mediosRaw + agudosRaw * 0.75) * 2.15));
+
+    let flujo = 0;
+    const minHz = 35;
+    const maxHz = Math.min(12000, ctx.sampleRate * 0.45);
+    for (let banda = 0; banda < BANDAS_VISUALES; banda += 1) {
+      const p0 = banda / BANDAS_VISUALES;
+      const p1 = (banda + 1) / BANDAS_VISUALES;
+      const desde = Math.max(1, Math.floor((minHz * (maxHz / minHz) ** p0) / anchoBin));
+      const hasta = Math.min(analyserBins.length, Math.max(desde + 1, Math.ceil((minHz * (maxHz / minHz) ** p1) / anchoBin)));
+      let energia = 0;
+      for (let i = desde; i < hasta; i += 1) {
+        const muestra = analyserBins[i] / 255;
+        energia += muestra * muestra;
+      }
+      const nivel = limite01(Math.sqrt(energia / Math.max(1, hasta - desde)) * 3.2);
+      flujo += Math.max(0, nivel - visualizadorBins[banda]);
+      visualizadorBins[banda] = seguir(visualizadorBins[banda], nivel, 0.62, 0.16);
+    }
+
+    const transienteRaw = limite01(flujo * 1.35 + Math.max(0, gravesRaw - gravesAnterior) * 4.2 + Math.max(0, rms - rmsAnterior) * 2.0);
+    lecturaMusica.nivel = seguir(lecturaMusica.nivel, nivelRaw, 0.38, 0.1);
+    lecturaMusica.graves = seguir(lecturaMusica.graves, limite01(gravesRaw * 3.2), 0.5, 0.13);
+    lecturaMusica.medios = seguir(lecturaMusica.medios, limite01(mediosRaw * 3.0), 0.42, 0.12);
+    lecturaMusica.agudos = seguir(lecturaMusica.agudos, limite01(agudosRaw * 3.6), 0.52, 0.16);
+    lecturaMusica.transiente = seguir(lecturaMusica.transiente, transienteRaw, 0.72, 0.18);
+    lecturaMusica.espectro = visualizadorBins;
+    rmsAnterior = rms;
+    gravesAnterior = gravesRaw;
+    return lecturaMusica;
   },
 
   pararMusica(fade = 0.9) {
@@ -645,6 +816,30 @@ const audio = {
     const enMarcha = Boolean(actual && actual.nombre === 'ambience');
     const arrancando = solicitada === 'ambience';
     if (enMarcha || arrancando) detenerMusicaActual(fade);
+  },
+
+  pulsoHard(intensidad = 1) {
+    if (!this.enabled) return;
+    try {
+      const fuerza = Math.max(0.35, Math.min(1, Number(intensidad) || 0.35));
+      tono(52, 0.34, { tipo: 'sine', vol: 0.28 * fuerza, fin: 34, release: 0.26 });
+      tono(104, 0.16, { tipo: 'triangle', vol: 0.1 * fuerza, fin: 68, delay: 0.018, release: 0.12 });
+    } catch {
+      return;
+    }
+  },
+
+  retornoHard() {
+    if (!this.enabled) return;
+    try {
+      ruido(0.9, { desde: 2600, hasta: 72, vol: 0.36, ataque: 0.001 });
+      tono(42, 1.45, { tipo: 'sine', vol: 0.42, fin: 29, release: 0.7 });
+      tono(118, 0.62, { tipo: 'sawtooth', vol: 0.18, fin: 46, delay: 0.025, release: 0.48 });
+      tono(740, 0.68, { tipo: 'triangle', vol: 0.075, fin: 370, delay: 0.045, release: 0.52 });
+      tono(1110, 0.38, { tipo: 'sine', vol: 0.05, fin: 555, delay: 0.09, release: 0.28 });
+    } catch {
+      return;
+    }
   },
 
   play(nombre, datos) {
@@ -844,6 +1039,8 @@ class Game {
     this.pausado = false;
     this.tiempoMs = 0;
     this.reloj = 0;
+    this.cuentaAtrasMs = Math.max(0, Number(this.cfg.cuentaAtrasMs) || 0);
+    this.tiempoRestanteMs = this.cuentaAtrasMs;
 
     this.cursor = {
       x: Math.floor(this.cfg.columnas / 2),
@@ -921,6 +1118,7 @@ class Game {
     const indice = this.indice(x, y);
     const celda = this.tablero.celdas[indice];
     if (celda.revelada) {
+      if (this.cfg.sinAcordes) return;
       this._aplicarResultado(this.tablero.acorde(indice), 'acorde');
       return;
     }
@@ -928,13 +1126,13 @@ class Game {
   }
 
   acordeEn(x, y) {
-    if (this.pausado || this.terminada) return;
+    if (this.cfg.sinAcordes || this.pausado || this.terminada) return;
     if (!this.dentro(x, y)) return;
     this._aplicarResultado(this.tablero.acorde(this.indice(x, y)), 'acorde');
   }
 
   alternarBanderaEn(x, y) {
-    if (this.pausado || this.terminada) return;
+    if (this.cfg.sinBanderas || this.pausado || this.terminada) return;
     if (!this.dentro(x, y)) return;
     const resultado = this.tablero.alternarBandera(this.indice(x, y));
     if (resultado === 'bandera') this.emit('flag', { on: true });
@@ -956,8 +1154,18 @@ class Game {
   update(dt) {
     const paso = clamp(Number(dt) || 0, 0, 100);
     this.reloj += paso;
-    if (this.estado === 'jugando' && !this.pausado) this.tiempoMs += paso;
-    else if (this.estado === 'antes' && !this.pausado && this.tablero.sembradas) this.tiempoMs += paso;
+    if (this.estado === 'jugando' && !this.pausado) {
+      this.tiempoMs += paso;
+      if (this.cuentaAtrasMs > 0) {
+        this.tiempoRestanteMs = Math.max(0, this.tiempoRestanteMs - paso);
+        if (this.tiempoRestanteMs <= 0) {
+          this.estado = 'perdido';
+          this.explosionT = -1;
+          this.tablero.revelarTodo();
+          this.emit('timeout', { tiempoMs: this.tiempoMs });
+        }
+      }
+    } else if (this.estado === 'antes' && !this.pausado && this.tablero.sembradas) this.tiempoMs += paso;
     this.shake = Math.max(0, this.shake - paso * 0.05);
     if (this.flashes.length) {
       const limite = this.reloj - 450;
@@ -1246,7 +1454,7 @@ const KEY = 'minesweeper.language';
 const STRINGS = {
   es: {
     documentTitle: 'minesweeper.',
-    description: 'Buscaminas de bloques en blanco y negro: la historia de un recluta en treinta campos minados. Tres dificultades, banderas y récords locales.',
+    description: 'Buscaminas de bloques en blanco y negro: seis dificultades, modificadores, banderas y récords locales.',
     language: 'Idioma',
     brandTagline: 'treinta campos entre tú y tu casa.',
     sound: 'sonido',
@@ -1263,26 +1471,84 @@ const STRINGS = {
     missingPieces: 'faltan piezas del tablero ({pieces}). vuelve a barajar.',
 
     play: 'jugar',
-    playTag: 'tres dificultades y una personalizada',
+    playTag: 'seis dificultades y una personalizada',
+    modifiers: 'modificadores',
+    modifierChooseBeforeStart: 'elige antes de empezar',
+    hardModName: '-',
+    noFlagsModName: 'sin banderas',
+    countdownModName: 'cuenta atrás',
+    denseModName: 'campo denso',
+    ironModName: 'hierro',
+    overloadModName: 'sobrecarga',
+    firstClickName: 'primer clic',
+    noChordName: 'sin acordes',
+    noFlagsRule: 'sin banderas · despeja sin marcar',
+    countdownRule: '8 minutos · al llegar a cero, pierdes',
+    firstClickRule: 'el primer clic puede ser una mina',
+    noChordRule: 'abre cada casilla por separado',
+    denseRule: 'más minas · sin acordes',
+    ironRule: 'primer clic sin protección · sin banderas',
+    overloadRule: '5 minutos · sin acordes',
+    modifierUnlock: 'supera {difficulty} en clásico',
+    hardModTag: 'el inicio de un gran final',
+    hardModNote: 'sin red, sin marcas y contra el reloj: todo se decide en un campo cargado. HardMod acompaña la partida.',
+    hardCountdownRule: 'el reloj vence a los cinco minutos',
+    runPreviewKicker: 'preparación',
+    runPreviewTitle: 'antes del campo',
+    previewClassicNote: 'un campo a tu medida. sin modificadores, conserva récords clásicos.',
+    previewModifiedNote: 'configuración alterada. esta partida no cambiará récords clásicos.',
+    previewModifiersTitle: 'aplica modificadores',
+    previewModifiersHint: 'combina reglas para esta partida',
+    previewSelected: 'incluido por el modificador elegido',
+    previewAllRules: 'siete reglas activas, sin excepciones',
+    modifiedRunTag: 'reglas modificadas · sin récord clásico',
+    timeLimit: 'límite',
+    mines: 'minas',
+    hintRunPreview: 'ajusta las reglas o empieza · Esc vuelve',
+    modifierIntroTitle: 'umbral',
+    modifierModeTag: 'campo especial',
+    settingModifierAnimation: 'intro animada de modificadores',
+    settingModifierAnimationTag: 'portal sincronizado con IntroMod al entrar en Hard',
     profile: 'perfil',
     profileTag: 'récords, partidas y tasa de victorias',
     settings: 'ajustes',
     menuAria: 'menú principal',
     backToHub: 'volver al hub',
 
-    difficulty: 'DIFICULTAD',
+    difficulty: 'dificultad',
     diffBeginner: 'principiante',
     diffBeginnerTag: '9 × 9 · 10 minas',
     diffIntermediate: 'intermedio',
     diffIntermediateTag: '16 × 16 · 40 minas',
     diffExpert: 'experto',
     diffExpertTag: '30 × 16 · 99 minas',
+    diffMaster: 'maestro',
+    diffMasterTag: '30 × 20 · 150 minas',
+    diffNightmare: 'pesadilla',
+    diffNightmareTag: '30 × 24 · 210 minas',
     diffCustom: 'personalizada',
+    customTagCard: '{columns} × {rows} · {mines} minas',
+    classicModes: 'dificultades',
     diffCustomTag: '{filas} × {columnas} · {minas} {unit}',
     best: 'mejor {time}',
     noRecord: 'sin récord',
 
-    custom: 'PERSONALIZADA',
+    custom: 'personalizada',
+    customIntro: 'elige una base y dale forma a tu campo.',
+    customDecrease: 'reducir {field}',
+    customIncrease: 'aumentar {field}',
+    customMinReached: 'límite mínimo alcanzado · bloqueado',
+    customMaxReached: 'límite máximo alcanzado · bloqueado',
+    customPresets: 'plantillas de campo',
+    modePreviewTitle: 'campo en marcha',
+    modePreviewNote: '{name} · {columns} × {rows} · {mines} minas',
+    previewLive: 'en juego',
+    customPresetCompact: 'compacto',
+    customPresetBalanced: 'equilibrado',
+    customPresetWide: 'panorámico',
+    customShape: 'tamaño del campo',
+    customFieldPreview: 'así se verá',
+    customMineOutput: '{mines} minas · {pct} %',
     customRows: 'filas',
     customColumns: 'columnas',
     customMines: 'minas',
@@ -1359,6 +1625,10 @@ const STRINGS = {
     levelCell: 'nivel {n}',
     descend: 'marchar',
     storyDossier: 'exp. nº 0042-a',
+    storyContinue: 'seguir',
+    storySceneLabel: 'escena de campaña',
+    storyProgress: 'diálogo {current} de {total}',
+    storySkip: 'saltar al campo',
     casualtyTag: 'baja',
     statTime: 'tiempo',
     statCleared: 'despejadas',
@@ -1389,6 +1659,8 @@ const STRINGS = {
     previewNote: 'jugando: nivel {n} · {name}',
     routePlay: 'jugar',
     routeCampaign: 'campaña',
+    routeModifiers: 'modificadores',
+    routeModifierHard: 'hard',
     routeSettings: 'ajustes',
     routeProfile: 'perfil',
     routeBeginner: 'principiante',
@@ -1398,7 +1670,7 @@ const STRINGS = {
   },
   en: {
     documentTitle: 'minesweeper.',
-    description: 'A black-and-white block minesweeper: the story of a conscript across thirty mined fields. Three difficulties, flags and local records.',
+    description: 'A black-and-white block minesweeper: six difficulties, modifiers, flags and local records.',
     language: 'Language',
     brandTagline: 'thirty fields between you and home.',
     sound: 'sound',
@@ -1415,7 +1687,44 @@ const STRINGS = {
     missingPieces: 'board pieces are missing ({pieces}). reload.',
 
     play: 'play',
-    playTag: 'three difficulties and a custom board',
+    playTag: 'six difficulties and a custom board',
+    modifiers: 'modifiers',
+    modifierChooseBeforeStart: 'choose before starting',
+    hardModName: '-',
+    noFlagsModName: 'no flags',
+    countdownModName: 'countdown',
+    denseModName: 'dense field',
+    ironModName: 'iron',
+    overloadModName: 'overload',
+    firstClickName: 'first click',
+    noChordName: 'no chords',
+    noFlagsRule: 'no flags · clear without marking',
+    countdownRule: '8 minutes · run out of time and you lose',
+    firstClickRule: 'your first click can hit a mine',
+    noChordRule: 'open each cell individually',
+    denseRule: 'higher mine density · no chords',
+    ironRule: 'no first-click safety · no flags',
+    overloadRule: '5 minutes · no chords',
+    modifierUnlock: 'clear {difficulty} in classic mode',
+    hardModTag: 'the beginning of a grand finale',
+    hardModNote: 'no safety net, no flags, and the clock is running: everything comes down to one crowded field. HardMod carries the run.',
+    hardCountdownRule: 'the clock runs out after five minutes',
+    runPreviewKicker: 'prepare',
+    runPreviewTitle: 'before the field',
+    previewClassicNote: 'a clean run. without modifiers, classic records count.',
+    previewModifiedNote: 'modified setup. this run will not change classic records.',
+    previewModifiersTitle: 'apply modifiers',
+    previewModifiersHint: 'combine rules for this run',
+    previewSelected: 'included by selected modifier',
+    previewAllRules: 'seven rules active, no exceptions',
+    modifiedRunTag: 'modified rules · no classic record',
+    timeLimit: 'time limit',
+    mines: 'mines',
+    hintRunPreview: 'adjust the rules or start · Esc goes back',
+    modifierIntroTitle: 'threshold',
+    modifierModeTag: 'special field',
+    settingModifierAnimation: 'animated modifiers intro',
+    settingModifierAnimationTag: 'portal synced to IntroMod when entering Hard',
     profile: 'profile',
     profileTag: 'records, games and win rate',
     settings: 'settings',
@@ -1429,12 +1738,33 @@ const STRINGS = {
     diffIntermediateTag: '16 × 16 · 40 mines',
     diffExpert: 'expert',
     diffExpertTag: '30 × 16 · 99 mines',
+    diffMaster: 'master',
+    diffMasterTag: '30 × 20 · 150 mines',
+    diffNightmare: 'nightmare',
+    diffNightmareTag: '30 × 24 · 210 mines',
     diffCustom: 'custom',
+    customTagCard: '{columns} × {rows} · {mines} mines',
+    classicModes: 'difficulties',
     diffCustomTag: '{filas} × {columnas} · {minas} {unit}',
     best: 'best {time}',
     noRecord: 'no record',
 
-    custom: 'CUSTOM',
+    custom: 'custom',
+    customIntro: 'pick a starting point, then shape the field your way.',
+    customDecrease: 'decrease {field}',
+    customIncrease: 'increase {field}',
+    customMinReached: 'minimum reached · locked',
+    customMaxReached: 'maximum reached · locked',
+    customPresets: 'field presets',
+    modePreviewTitle: 'field in play',
+    modePreviewNote: '{name} · {columns} × {rows} · {mines} mines',
+    previewLive: 'live',
+    customPresetCompact: 'compact',
+    customPresetBalanced: 'balanced',
+    customPresetWide: 'wide',
+    customShape: 'field size',
+    customFieldPreview: 'field preview',
+    customMineOutput: '{mines} mines · {pct}%',
     customRows: 'rows',
     customColumns: 'columns',
     customMines: 'mines',
@@ -1511,6 +1841,10 @@ const STRINGS = {
     levelCell: 'level {n}',
     descend: 'march',
     storyDossier: 'file № 0042-a',
+    storyContinue: 'continue',
+    storySceneLabel: 'campaign scene',
+    storyProgress: 'dialogue {current} of {total}',
+    storySkip: 'skip to field',
     casualtyTag: 'casualty',
     statTime: 'time',
     statCleared: 'cleared',
@@ -1541,6 +1875,8 @@ const STRINGS = {
     previewNote: 'playing: level {n} · {name}',
     routePlay: 'play',
     routeCampaign: 'campaign',
+    routeModifiers: 'modifiers',
+    routeModifierHard: 'hard',
     routeSettings: 'settings',
     routeProfile: 'profile',
     routeBeginner: 'beginner',
@@ -1605,6 +1941,8 @@ function routeWords() {
   return {
     play: [STRINGS.es.routePlay, STRINGS.en.routePlay],
     campaign: [STRINGS.es.routeCampaign, STRINGS.en.routeCampaign],
+    modifiers: [STRINGS.es.routeModifiers, STRINGS.en.routeModifiers],
+    modifierHard: [STRINGS.es.routeModifierHard, STRINGS.en.routeModifierHard],
     settings: [STRINGS.es.routeSettings, STRINGS.en.routeSettings],
     profile: [STRINGS.es.routeProfile, STRINGS.en.routeProfile],
     beginner: [STRINGS.es.routeBeginner, STRINGS.en.routeBeginner],
@@ -1751,17 +2089,119 @@ function configNivel(indice) {
   return { filas: nivel.filas, columnas: nivel.columnas, minas: nivel.minas };
 }
 
-  Object.assign(modulo, { ACTOS, NIVELES, nivelCampana, actoDe, nombreNivel, historiaNivel, configNivel });
+// Escenas clave: el resto de los campos conservan su parte breve y reciben
+// una viñeta del acto. Cada diálogo está escrito en ambos idiomas.
+const ESCENAS = {
+  0: {
+    arte: 'letter', dialogo: [
+      ['RECLUTA', '¿Y si no voy?', 'RECRUIT', 'What if I don’t go?'],
+      ['MENSAJERO', 'Entonces vendrá otra carta. Con otro sello.', 'MESSENGER', 'Then another letter will come. With another seal.'],
+    ],
+  },
+  3: {
+    arte: 'oath', dialogo: [
+      ['SARGENTO', 'Jurad que volveréis.', 'SERGEANT', 'Swear you’ll come back.'],
+      ['RECLUTA', '¿Y si el campo no nos deja?', 'RECRUIT', 'What if the field won’t let us?'],
+      ['SARGENTO', 'Entonces que alguien recuerde vuestros nombres.', 'SERGEANT', 'Then let someone remember your names.'],
+    ],
+  },
+  5: {
+    arte: 'train', dialogo: [
+      ['COMPAÑERO', '¿Crees que volveremos por esta vía?', 'COMRADE', 'Think we’ll come back this way?'],
+      ['RECLUTA', 'No mires atrás todavía.', 'RECRUIT', 'Don’t look back yet.'],
+    ],
+  },
+  7: {
+    arte: 'sign', dialogo: [
+      ['RECLUTA', 'Aquí pone «no pisar».', 'RECRUIT', 'It says “do not step”.'],
+      ['SARGENTO', 'Lo escribieron después de sembrarlo.', 'SERGEANT', 'They wrote that after they planted it.'],
+    ],
+  },
+  11: {
+    arte: 'night', dialogo: [
+      ['COMPAÑERO', 'He oído pasos.', 'COMRADE', 'I heard footsteps.'],
+      ['RECLUTA', 'No hay nadie ahí.', 'RECRUIT', 'There’s nobody there.'],
+      ['COMPAÑERO', 'Eso es lo que me preocupa.', 'COMRADE', 'That’s what worries me.'],
+    ],
+  },
+  12: {
+    arte: 'bridge', dialogo: [
+      ['RADIO', 'Puente cortado. La radio también.', 'RADIO', 'Bridge is gone. Radio too.'],
+      ['RECLUTA', 'Entonces cruzamos por el silencio.', 'RECRUIT', 'Then we cross through the silence.'],
+    ],
+  },
+  17: {
+    arte: 'report', dialogo: [
+      ['OFICIAL', 'El parte dice éxito.', 'OFFICER', 'The report says success.'],
+      ['RECLUTA', '¿Y los que faltan?', 'RECRUIT', 'And the ones who are missing?'],
+      ['OFICIAL', 'El parte no pregunta eso.', 'OFFICER', 'The report doesn’t ask that.'],
+    ],
+  },
+  21: {
+    arte: 'file', dialogo: [
+      ['RECLUTA', 'Esta firma es mía.', 'RECRUIT', 'This signature is mine.'],
+      ['COMPAÑERO', 'Pero tú no escribiste esas órdenes.', 'COMRADE', 'But you didn’t write those orders.'],
+      ['RECLUTA', 'No. Y aun así me trajeron hasta aquí.', 'RECRUIT', 'No. And still they brought me here.'],
+    ],
+  },
+  27: {
+    arte: 'train', dialogo: [
+      ['COMPAÑERO', '¿Qué dirás cuando llegues?', 'COMRADE', 'What will you say when you get there?'],
+      ['RECLUTA', 'Que he vuelto. Lo demás puede esperar.', 'RECRUIT', 'That I came back. The rest can wait.'],
+    ],
+  },
+  28: {
+    arte: 'door', dialogo: [
+      ['RECLUTA', 'Dos golpes.', 'RECRUIT', 'Two knocks.'],
+      ['VOZ', '¿Quién es?', 'VOICE', 'Who is it?'],
+      ['RECLUTA', 'Yo.', 'RECRUIT', 'It’s me.'],
+    ],
+  },
+  29: {
+    arte: 'home', dialogo: [
+      ['VOZ', '¿Se acabó?', 'VOICE', 'Is it over?'],
+      ['RECLUTA', 'El campo, sí.', 'RECRUIT', 'The field is.'],
+    ],
+  },
+};
+
+function escenaNivel(indice, idioma = 'es') {
+  const nivel = NIVELES[indice];
+  if (!nivel) return null;
+  const escena = ESCENAS[indice];
+  const acto = actoDe(indice);
+  const arteActo = ['letter', 'field', 'bridge', 'file'][Math.max(0, (acto?.id || 1) - 1)];
+  if (!escena) {
+    return {
+      arte: arteActo,
+      dialogo: [{
+        speaker: idioma === 'en' ? 'FIELD NOTES' : 'PARTE DE CAMPO',
+        text: idioma === 'en' ? nivel.historiaEn : nivel.historiaEs,
+      }],
+      esDialogo: false,
+    };
+  }
+  return {
+    arte: escena.arte,
+    dialogo: escena.dialogo.map((linea) => ({
+      speaker: idioma === 'en' ? linea[2] : linea[0],
+      text: idioma === 'en' ? linea[3] : linea[1],
+    })),
+    esDialogo: true,
+  };
+}
+
+  Object.assign(modulo, { ACTOS, NIVELES, nivelCampana, actoDe, nombreNivel, historiaNivel, configNivel, escenaNivel });
 })(modulos['campaign']);
 
 (function (modulo) {
 'use strict';
 const { Game } = modulos['engine'];
-const { DIFICULTADES, DIFICULTAD_POR_DEFECTO, normalizarPersonalizada, dificultadPorId, esDificultadFija, limitesMinas } = modulos['presets'];
+const { DIFICULTADES, DIFICULTAD_POR_DEFECTO, normalizarPersonalizada, LIMITES_PERSONALIZADA, dificultadPorId, esDificultadFija, limitesMinas } = modulos['presets'];
 const { audio } = modulos['audio'];
 const { attachInput, registrarConversorPunto } = modulos['input'];
 const { t, getLanguage, setLanguage, unitMinas, routeSlug, routeWords } = modulos['i18n'];
-const { NIVELES, ACTOS, configNivel, nivelCampana, actoDe } = modulos['campaign'];
+const { NIVELES, ACTOS, configNivel, nivelCampana, actoDe, escenaNivel } = modulos['campaign'];
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -1771,7 +2211,7 @@ function avisar(mensaje) {
 
 function comprobarPiezas() {
   const faltan = [];
-  if (!Array.isArray(DIFICULTADES) || DIFICULTADES.length !== 3) faltan.push('dificultades');
+  if (!Array.isArray(DIFICULTADES) || DIFICULTADES.length < 5) faltan.push('dificultades');
   if (typeof Game !== 'function') faltan.push('motor');
   if (typeof attachInput !== 'function') faltan.push('controles');
   if (faltan.length) {
@@ -1782,14 +2222,45 @@ function comprobarPiezas() {
 }
 
 const CLAVE = 'minesweeper.v1';
+const MOD_HARD = 'modifier-hard';
+const MOD_NOFLAGS = 'modifier-no-flags';
+const MOD_COUNTDOWN = 'modifier-countdown';
+const MOD_FIRST_CLICK = 'modifier-first-click';
+const MOD_NO_CHORD = 'modifier-no-chord';
+const MOD_DENSE = 'modifier-dense';
+const MOD_IRON = 'modifier-iron';
+const MOD_OVERLOAD = 'modifier-overload';
+const MOD_INTRO_PORTAL_SEGUNDOS = 13;
+const MOD_INTRO_FALLBACK_SEGUNDOS = 17.5;
+// Short musical cut at 80.57s, followed by the track's larger return at 80.8s.
+const HARD_BREAK_START = 80.52;
+const HARD_RETURN_START = 80.79;
+const HARD_RETURN_DURATION = 2.6;
+const MOD_CUENTA_ATRAS_MS = 8 * 60 * 1000;
+const MODIFICADORES = [
+  { id: MOD_FIRST_CLICK, nombre: 'firstClickName', regla: 'firstClickRule', desbloqueo: 'beginner', tablero: { filas: 9, columnas: 9, minas: 10 }, reglas: { sinProteccion: true }, color: '#efad58' },
+  { id: MOD_NO_CHORD, nombre: 'noChordName', regla: 'noChordRule', desbloqueo: 'intermediate', tablero: { filas: 16, columnas: 16, minas: 40 }, reglas: { sinAcordes: true }, color: '#83c995' },
+  { id: MOD_NOFLAGS, nombre: 'noFlagsModName', regla: 'noFlagsRule', desbloqueo: 'master', tablero: { filas: 16, columnas: 16, minas: 40 }, reglas: { sinBanderas: true }, color: '#b58cff' },
+  { id: MOD_COUNTDOWN, nombre: 'countdownModName', regla: 'countdownRule', desbloqueo: 'nightmare', tablero: { filas: 16, columnas: 30, minas: 99 }, reglas: { cuentaAtrasMs: MOD_CUENTA_ATRAS_MS }, color: '#4ecbd2' },
+  { id: MOD_DENSE, nombre: 'denseModName', regla: 'denseRule', desbloqueo: 'expert', tablero: { filas: 16, columnas: 16, minas: 80 }, densidad: 0.3125, reglas: { sinAcordes: true }, color: '#ff8a4c' },
+  { id: MOD_IRON, nombre: 'ironModName', regla: 'ironRule', desbloqueo: 'nightmare', tablero: { filas: 16, columnas: 30, minas: 99 }, reglas: { sinProteccion: true, sinBanderas: true }, color: '#d2d2d2' },
+  { id: MOD_OVERLOAD, nombre: 'overloadModName', regla: 'overloadRule', desbloqueo: MOD_HARD, tablero: { filas: 20, columnas: 30, minas: 150 }, reglas: { cuentaAtrasMs: 5 * 60 * 1000, sinAcordes: true }, color: '#cc76ff' },
+  { id: MOD_HARD, nombre: 'hardModName', regla: 'hardModTag', desbloqueo: 'nightmare', tablero: { filas: 16, columnas: 16, minas: 80 }, reglas: { sinProteccion: true, sinAcordes: true, sinBanderas: true, cuentaAtrasMs: 5 * 60 * 1000 }, color: '#ff454d' },
+];
+const MODS_HARD_ACTIVOS = MODIFICADORES.filter((mod) => mod.id !== MOD_HARD).map((mod) => mod.id);
+
+function esModoModificador(modo) {
+  return typeof modo === 'string' && modo.startsWith('modifier-');
+}
 
 function nuevoRegistro() {
   return {
-    best: { beginner: 0, intermediate: 0, expert: 0 },
+    best: { ...DIFICULTADES.reduce((mejores, dificultad) => ({ ...mejores, [dificultad.id]: 0 }), {}), [MOD_HARD]: 0 },
     stats: { games: 0, wins: 0, streak: 0, bestStreak: 0, timeMs: 0 },
     sound: true,
     trama: true,
     dobleClick: false,
+    animacionMod: true,
     volumen: 100,
     custom: { filas: 9, columnas: 16, minas: 40 },
     campaign: { unlocked: 1, best: {} },
@@ -1810,6 +2281,12 @@ function leerGuardado() {
     const valor = Number(bruto.best && bruto.best[clave]);
     datos.best[clave] = Number.isFinite(valor) && valor > 0 ? Math.floor(valor) : 0;
   }
+  if (!datos.best[MOD_HARD]) {
+    const recordVoidAnterior = Number(bruto.best && bruto.best.void);
+    if (Number.isFinite(recordVoidAnterior) && recordVoidAnterior > 0) {
+      datos.best[MOD_HARD] = Math.floor(recordVoidAnterior);
+    }
+  }
   const st = bruto.stats || {};
   for (const campo of ['games', 'wins', 'streak', 'bestStreak', 'timeMs']) {
     datos.stats[campo] = Math.max(0, Math.floor(Number(st[campo])) || 0);
@@ -1819,6 +2296,7 @@ function leerGuardado() {
   if (typeof bruto.sound === 'boolean') datos.sound = bruto.sound;
   if (typeof bruto.trama === 'boolean') datos.trama = bruto.trama;
   if (typeof bruto.dobleClick === 'boolean') datos.dobleClick = bruto.dobleClick;
+  if (typeof bruto.animacionMod === 'boolean') datos.animacionMod = bruto.animacionMod;
   if (bruto.custom && typeof bruto.custom === 'object') {
     datos.custom = normalizarPersonalizada(bruto.custom);
   }
@@ -1856,9 +2334,17 @@ const app = {
   modo: DIFICULTAD_POR_DEFECTO,
   nivel: null,
   historia: null,
+  historiaDialogo: 0,
+  modIntroFallbackStart: 0,
+  modIntroTail: false,
+  modIntroToken: 0,
+  preRun: null,
+  modificadoresActivos: [],
   record: false,
   flagMode: false,
   demo: null,
+  demoModo: 'campaign',
+  modificadoresMenu: [],
   demoAcum: 0,
   mapaSel: null,
   resetDesde: 'profile',
@@ -1919,6 +2405,7 @@ const el = {
   barrido: $('#barrido'),
   ruido: $('#ruido'),
   lupa: $('#lupa'),
+  modAtmosfera: $('#mod-atmosfera'),
   demoCtx: null,
 };
 
@@ -1932,16 +2419,53 @@ function formatoTiempo(ms) {
 }
 
 function nombreDificultad(id) {
-  if (esDificultadFija(id)) return t(id === 'beginner' ? 'diffBeginner' : id === 'intermediate' ? 'diffIntermediate' : 'diffExpert');
+  if (esModoModificador(id)) return t(modifierNameKey(id));
+  const etiquetas = {
+    beginner: 'Beginner', intermediate: 'Intermediate', expert: 'Expert', master: 'Master', nightmare: 'Nightmare',
+  };
+  if (etiquetas[id]) return t(`diff${etiquetas[id]}`);
   return t('diffCustom');
 }
 
 function configDeModo(id) {
+  if (esModoModificador(id)) {
+    const spec = MODIFICADORES.find((mod) => mod.id === id);
+    return spec ? {
+      ...spec.tablero,
+      sinBanderas: false,
+      cuentaAtrasMs: 0,
+      sinProteccion: false,
+      sinAcordes: false,
+      ...(id === MOD_HARD ? spec.reglas : {}),
+    } : null;
+  }
   if (esDificultadFija(id)) {
     const d = dificultadPorId(id);
     return { filas: d.filas, columnas: d.columnas, minas: d.minas };
   }
   return { ...guardado.custom };
+}
+
+function configConModificadores(modo, activos = []) {
+  const base = configDeModo(modo);
+  if (!base) return null;
+  if (modo === MOD_HARD) return { ...base, modificadoresActivos: MODS_HARD_ACTIVOS.slice() };
+
+  const cfg = { ...base, sinBanderas: false, sinProteccion: false, sinAcordes: false, cuentaAtrasMs: 0 };
+  for (const id of activos) {
+    const spec = MODIFICADORES.find((mod) => mod.id === id && mod.id !== MOD_HARD);
+    if (!spec) continue;
+    if (spec.densidad) {
+      const celdas = cfg.filas * cfg.columnas;
+      cfg.minas = Math.min(celdas - 1, Math.max(cfg.minas, Math.floor(celdas * spec.densidad)));
+    }
+    for (const [clave, valor] of Object.entries(spec.reglas || {})) {
+      if (clave === 'cuentaAtrasMs') {
+        cfg.cuentaAtrasMs = cfg.cuentaAtrasMs ? Math.min(cfg.cuentaAtrasMs, valor) : valor;
+      } else if (typeof valor === 'boolean') cfg[clave] = cfg[clave] || valor;
+    }
+  }
+  return { ...cfg, modificadoresActivos: [...new Set(activos)] };
 }
 
 function nombreNivel(indice) {
@@ -1969,8 +2493,14 @@ function esTactil() {
   return window.matchMedia('(pointer: coarse)').matches;
 }
 
-const FOCO_SEL = '.row:not(.stat), .acciones button, .mapa-nodo, .hub-volver';
+const FOCO_SEL = '.row:not(.stat), .acciones button, .historia-acciones button, .dificultad-card, .dificultad-detalle-info button, .modificador-card:not(:disabled), .run-preview-head button, .run-preview-toggle:not(:disabled), .custom-preset, .paso-control:not(:disabled), .custom-density input, .mapa-nodo, .hub-volver';
 let focoIndice = -1;
+
+function actualizarAlineacionOverlay() {
+  const tieneDesplazamiento = el.overlay.classList.contains('abierto')
+    && el.overlay.scrollHeight > el.overlay.clientHeight + 1;
+  el.overlay.classList.toggle('scrollable', tieneDesplazamiento);
+}
 
 function ponerOverlay(html, variante) {
   const esBarra = Boolean(html) && (variante === 'muerte' || variante === 'victoria');
@@ -1982,7 +2512,7 @@ function ponerOverlay(html, variante) {
   el.overlay.classList.toggle('muerte', Boolean(html) && variante === 'muerte');
   el.overlay.classList.toggle('victoria', Boolean(html) && variante === 'victoria');
   if (!html) {
-    el.overlay.classList.remove('abierto');
+    el.overlay.classList.remove('abierto', 'scrollable');
     el.overlay.innerHTML = '';
     focoIndice = -1;
     return;
@@ -1990,17 +2520,19 @@ function ponerOverlay(html, variante) {
   el.overlay.innerHTML = html;
   el.overlay.classList.add('abierto');
   el.overlay.scrollTop = 0;
+  actualizarAlineacionOverlay();
 }
 
 function filasDelOverlay() {
   return Array.from(el.overlay.querySelectorAll(FOCO_SEL));
 }
 
-function pintarFoco() {
+function pintarFoco(ajustarScroll = true) {
   const filas = filasDelOverlay();
   filas.forEach((nodo, i) => nodo.classList.toggle('sel', i === focoIndice));
   const sel = filas[focoIndice];
-  if (sel && typeof sel.scrollIntoView === 'function') {
+  actualizarDemoDesdeFoco(sel);
+  if (ajustarScroll && sel && typeof sel.scrollIntoView === 'function') {
     sel.scrollIntoView({ block: 'nearest' });
   }
 }
@@ -2015,7 +2547,7 @@ function moverFoco(paso) {
 
 function enfocarPrimero() {
   focoIndice = 0;
-  pintarFoco();
+  pintarFoco(false);
 }
 
 function activarFoco() {
@@ -2296,6 +2828,7 @@ function ocultarLupa() {
 const PISTAS = {
   home: 'hintHome',
   modes: 'hintModes',
+  runPreview: 'hintRunPreview',
   custom: 'hintCustom',
   playing: 'hintGame',
   paused: 'hintPaused',
@@ -2317,8 +2850,18 @@ function actualizarPista() {
 }
 
 function gestionarMusicaPantalla(nombre) {
+  if (nombre === 'modifierIntro') {
+    audio.pararAmbiente();
+    return;
+  }
   if (nombre === 'playing' || nombre === 'paused') {
-    if (app.juego && !app.juego.terminada) audio.musica('ambience', 200, 1.4);
+    if (app.juego && !app.juego.terminada) {
+      if (app.modo === MOD_HARD) {
+        if (!app.modIntroTail) audio.musica('hardMod', 0, 1.2);
+      } else {
+        audio.musica('ambience', 200, 1.4);
+      }
+    }
     return;
   }
   audio.pararAmbiente();
@@ -2328,7 +2871,7 @@ function pantalla(nombre) {
   const antes = app.pantalla;
   app.pantalla = nombre;
   document.body.dataset.screen = nombre;
-  el.flagToggle.hidden = !(nombre === 'playing' && esTactil());
+  el.flagToggle.hidden = !(nombre === 'playing' && esTactil() && !(app.juego && app.juego.cfg.sinBanderas));
   if (nombre !== 'playing') el.senal.classList.remove('visible');
   if (antes !== nombre) taparPantalla();
   gestionarMusicaPantalla(nombre);
@@ -2364,12 +2907,19 @@ function actualizarMarcador() {
     bestTxt = bestNivel > 0 ? `${t('record')} ${formatoTiempo(bestNivel)}` : t('noRecord');
   } else {
     meta = nombreDificultad(app.modo);
-    const bestMs = esDificultadFija(app.modo) ? guardado.best[app.modo] : 0;
-    bestTxt = esDificultadFija(app.modo)
-      ? (bestMs > 0 ? `${t('record')} ${formatoTiempo(bestMs)}` : t('noRecord'))
-      : t('diffCustom');
+    const esHard = app.modo === MOD_HARD;
+    const modificado = !esHard && j.cfg.modificadoresActivos && j.cfg.modificadoresActivos.length > 0;
+    const conRecord = esDificultadFija(app.modo) || esHard;
+    const bestMs = conRecord && !modificado ? guardado.best[app.modo] : 0;
+    bestTxt = modificado
+      ? t('modifiedRunTag')
+      : conRecord
+        ? (bestMs > 0 ? `${t('record')} ${formatoTiempo(bestMs)}` : t('noRecord'))
+        : t('diffCustom');
   }
-  escribirHud(meta, String(j.minasRestantes), formatoTiempo(j.tiempoMs), bestTxt);
+  const reloj = j.cuentaAtrasMs > 0 ? formatoTiempo(j.tiempoRestanteMs) : formatoTiempo(j.tiempoMs);
+  escribirHud(meta, String(j.minasRestantes), reloj, bestTxt);
+  el.timer.classList.toggle('cuenta-atras', j.cuentaAtrasMs > 0 && j.tiempoRestanteMs <= 60000);
 }
 
 let huecoFin = 0;
@@ -2419,13 +2969,31 @@ function nivelDemo() {
   return campañaSiguiente();
 }
 
-function crearDemo() {
+function configDeDemo(modo) {
+  return modo === 'campaign' ? configNivel(nivelDemo()) : configDeModo(modo);
+}
+
+function crearDemo(modo = 'campaign') {
   el.demoCtx = null;
-  const cfg = configNivel(nivelDemo());
+  const cfg = configDeDemo(modo);
+  if (!cfg) return;
+  app.demoModo = modo;
   app.demo = new Game(cfg, () => {});
   app.demoAcum = 0;
   ajustarLienzoDemo();
   pintarTituloDemo();
+  renderDemo();
+}
+
+function seleccionarDemoDificultad(modo) {
+  if (app.pantalla !== 'difficultyMenu' || !modo || !configDeModo(modo)) return;
+  if (app.demoModo !== modo) crearDemo(modo);
+}
+
+function actualizarDemoDesdeFoco(nodo) {
+  if (!nodo || app.pantalla !== 'difficultyMenu') return;
+  const accion = nodo.getAttribute && nodo.getAttribute('data-accion');
+  if (accion && accion.startsWith('play:')) seleccionarDemoDificultad(accion.slice(5));
 }
 
 function ajustarLienzoDemo() {
@@ -2433,7 +3001,7 @@ function ajustarLienzoDemo() {
   const j = app.demo;
   if (!lienzo || !j) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const cell = Math.max(4, Math.floor(232 / j.columnas));
+  const cell = Math.max(4, Math.floor(252 / Math.max(j.columnas, j.filas)));
   vistaDemo.cell = cell;
   vistaDemo.width = cell * j.columnas;
   vistaDemo.height = cell * j.filas;
@@ -2450,9 +3018,19 @@ function pintarTituloDemo() {
   const titulo = document.getElementById('demo-titulo');
   const nota = document.getElementById('demo-nota');
   if (!titulo || !nota) return;
-  const i = nivelDemo();
   titulo.textContent = t('preview');
-  nota.textContent = t('previewNote', { n: dosDigitos(i + 1), name: nombreNivel(i) });
+  if (app.demoModo === 'campaign') {
+    const i = nivelDemo();
+    nota.textContent = t('previewNote', { n: dosDigitos(i + 1), name: nombreNivel(i) });
+    return;
+  }
+  const cfg = configDeDemo(app.demoModo);
+  nota.textContent = t('modePreviewNote', {
+    name: nombreDificultad(app.demoModo),
+    columns: cfg.columnas,
+    rows: cfg.filas,
+    mines: cfg.minas,
+  });
 }
 
 function demoElegirJugada(j) {
@@ -2510,13 +3088,14 @@ function demoElegirJugada(j) {
 }
 
 function demoJugarUnPaso(j) {
+  const modo = app.demoModo;
   if (j.terminada) {
-    crearDemo();
+    crearDemo(modo);
     return;
   }
   const jugada = demoElegirJugada(j);
   if (!jugada) {
-    crearDemo();
+    crearDemo(modo);
     return;
   }
   if (jugada.bandera) j.alternarBanderaEn(jugada.x, jugada.y);
@@ -2589,7 +3168,7 @@ function mostrarPortada() {
       <p class="nota" id="demo-nota"></p>
     </aside>
   </div>${botonHub()}`);
-  hudMenu('v1');
+  hudMenu('v2.0');
   pantalla('home');
   pintarLienzoVacio();
   const logo = document.getElementById('logo-mine');
@@ -2895,28 +3474,68 @@ function mostrarCampaña() {
   if (nodo && typeof nodo.scrollIntoView === 'function') {
     nodo.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
+  el.overlay.scrollTop = 0;
 }
 
-function mostrarHistoria(indice) {
+function arteHistoria(tipo) {
+  const cielo = '<path d="M0 205H640" stroke="#262626"/><path d="M0 214H640" stroke="#171717"/><circle cx="536" cy="54" r="22" fill="#f2f2f2" opacity=".9"/><path d="M0 0H640V270H0Z" fill="none" stroke="#242424"/>';
+  const dibujos = {
+    letter: '<path d="M188 43H428V220H188Z" fill="#080808" stroke="#f2f2f2" stroke-width="2"/><path d="M188 43L308 132L428 43" fill="none" stroke="#d8d8d8" stroke-width="2"/><path d="M274 152H382M274 169H360M274 186H340" stroke="#555" stroke-width="3"/><circle cx="384" cy="195" r="18" fill="#ff2b2b"/><path d="M375 195H393M384 186V204" stroke="#000" stroke-width="2"/><path d="M135 230L196 186M505 230L427 186" stroke="#777" stroke-width="7"/>',
+    oath: '<path d="M70 203H570" stroke="#555" stroke-width="3"/><path d="M100 203V130H128V203M150 203V105H178V203M202 203V120H230V203M410 203V130H438V203M462 203V105H490V203M514 203V120H542V203" fill="#d8d8d8"/><path d="M308 79V190M308 84L365 105L308 125" fill="none" stroke="#ff2b2b" stroke-width="5"/><path d="M278 202L308 153L338 202M300 167H317" stroke="#f2f2f2" stroke-width="4"/>',
+    train: '<path d="M66 171H570L535 126H172L128 88H94Z" fill="#090909" stroke="#e8e8e8" stroke-width="3"/><path d="M174 133H520M185 106H232V130H185ZM253 106H300V130H253ZM321 106H368V130H321ZM389 106H436V130H389Z" fill="#111" stroke="#888" stroke-width="2"/><circle cx="185" cy="182" r="18" fill="#000" stroke="#f2f2f2" stroke-width="4"/><circle cx="475" cy="182" r="18" fill="#000" stroke="#f2f2f2" stroke-width="4"/><path d="M80 223H560M90 232H550" stroke="#555" stroke-width="3"/><path d="M115 214V244M160 214V244M205 214V244M250 214V244M295 214V244M340 214V244M385 214V244M430 214V244M475 214V244M520 214V244" stroke="#292929" stroke-width="3"/>',
+    sign: '<path d="M130 215H510M180 215L222 108M460 215L418 108" stroke="#777" stroke-width="7"/><path d="M171 64H469V126H171Z" fill="#080808" stroke="#f2f2f2" stroke-width="3"/><path d="M206 83H432M233 105H404" stroke="#aaa" stroke-width="4"/><path d="M286 192L312 148L338 192M307 163H318" stroke="#ff2b2b" stroke-width="4"/><path d="M260 215V194M360 215V194" stroke="#f2f2f2" stroke-width="4"/>',
+    night: '<path d="M40 214H600" stroke="#333" stroke-width="3"/><path d="M80 214L140 160L192 214M448 214L500 150L570 214" fill="none" stroke="#555" stroke-width="3"/><circle cx="500" cy="60" r="25" fill="#f2f2f2"/><path d="M180 214V135H205V214M180 152H240" stroke="#d8d8d8" stroke-width="4"/><path d="M239 152L272 169L244 186Z" fill="#ff2b2b"/><path d="M305 214V177L324 146L343 177V214M302 177H347" fill="#080808" stroke="#f2f2f2" stroke-width="3"/>',
+    bridge: '<path d="M50 200H590M50 218H590" stroke="#aaa" stroke-width="4"/><path d="M100 199V107M540 199V107M100 115H540M140 115V200M200 115V200M260 115V200M320 115V200M380 115V200M440 115V200M500 115V200" fill="none" stroke="#d8d8d8" stroke-width="3"/><path d="M296 116L320 144L297 161L324 183" fill="none" stroke="#ff2b2b" stroke-width="7"/><path d="M0 234H640" stroke="#262626" stroke-width="10"/>',
+    report: '<path d="M190 39H450V226H190Z" fill="#090909" stroke="#d8d8d8" stroke-width="2"/><path d="M226 76H415M226 101H400M226 126H390M226 151H370" stroke="#777" stroke-width="3"/><path d="M245 191L278 158L308 189L338 154L372 191" fill="none" stroke="#f2f2f2" stroke-width="3"/><path d="M363 62L421 120M421 62L363 120" stroke="#ff2b2b" stroke-width="7"/><path d="M105 226L180 202M535 226L460 202" stroke="#555" stroke-width="7"/>',
+    file: '<path d="M171 37H469V228H171Z" fill="#090909" stroke="#d8d8d8" stroke-width="2"/><path d="M216 78H414M216 105H414M216 132H414M216 159H345" stroke="#777" stroke-width="3"/><path d="M203 178L433 66" stroke="#ff2b2b" stroke-width="8"/><circle cx="430" cy="184" r="20" fill="none" stroke="#f2f2f2" stroke-width="3"/><path d="M418 184H442M430 172V196" stroke="#f2f2f2" stroke-width="2"/>',
+    door: '<path d="M211 226V51H429V226" fill="none" stroke="#f2f2f2" stroke-width="5"/><path d="M246 226V78H395V226Z" fill="#080808" stroke="#777" stroke-width="3"/><circle cx="375" cy="159" r="5" fill="#ff2b2b"/><path d="M248 226L394 78" stroke="#333" stroke-width="2"/><path d="M145 226H495" stroke="#777" stroke-width="4"/><path d="M282 228V210M358 228V210" stroke="#ff2b2b" stroke-width="5"/>',
+    home: '<path d="M170 135L320 48L470 135V222H170Z" fill="#080808" stroke="#f2f2f2" stroke-width="3"/><path d="M143 140L320 34L497 140" fill="none" stroke="#d8d8d8" stroke-width="5"/><path d="M280 222V154H360V222" fill="#000" stroke="#777" stroke-width="3"/><path d="M301 188H339" stroke="#ff2b2b" stroke-width="6"/><path d="M0 231H640" stroke="#333" stroke-width="3"/>'
+  };
+  return `<svg class="historia-ilustracion arte-${tipo}" viewBox="0 0 640 270" role="img" aria-label="${t('storySceneLabel')}" focusable="false">${cielo}${dibujos[tipo] || dibujos.field || dibujos.sign}</svg>`;
+}
+
+function mostrarHistoria(indice, desdeInicio = false) {
   const nivel = nivelCampana(indice);
   if (!nivel || indice >= guardado.campaign.unlocked) {
     mostrarCampaña();
     return;
   }
+  if (desdeInicio || app.historia !== indice) app.historiaDialogo = 0;
   app.historia = indice;
-  const nombre = getLanguage() === 'en' ? nivel.nombreEn : nivel.nombreEs;
-  const texto = getLanguage() === 'en' ? nivel.historiaEn : nivel.historiaEs;
+  const idioma = getLanguage();
+  const nombre = idioma === 'en' ? nivel.nombreEn : nivel.nombreEs;
   const acto = actoDe(indice);
-  const nombreActoTxt = getLanguage() === 'en' ? acto.nombreEn : acto.nombreEs;
+  const nombreActoTxt = idioma === 'en' ? acto.nombreEn : acto.nombreEs;
   const completado = (guardado.campaign.best[indice] || 0) > 0;
+  const escena = escenaNivel(indice, idioma);
+  const dialogoIndice = Math.min(app.historiaDialogo || 0, escena.dialogo.length - 1);
+  app.historiaDialogo = dialogoIndice;
+  const linea = escena.dialogo[dialogoIndice];
+  const haySiguiente = dialogoIndice < escena.dialogo.length - 1;
+  const etiquetaAccion = haySiguiente ? t('storyContinue') : (completado ? t('descendAgain') : t('descend'));
+  const accion = haySiguiente ? 'storyNext' : 'descend';
+  const dialogo = escena.esDialogo
+    ? `<section class="historia-caja" aria-live="polite">
+        <p class="historia-voz">${linea.speaker}</p>
+        <p class="historia-texto">${linea.text}</p>
+        <p class="historia-progreso">${t('storyProgress', { current: dialogoIndice + 1, total: escena.dialogo.length })}</p>
+      </section>`
+    : `<section class="historia-caja parte-campo"><p class="historia-voz">${linea.speaker}</p><p class="historia-texto">${linea.text}</p></section>`;
   ponerOverlay(`<div class="panel historia">
-    <p class="kicker">${t('actLabel', { n: acto.id, name: nombreActoTxt })} · ${t('levelCell', { n: indice + 1 })}</p>
-    <h2 class="historia-titulo">${nombre}</h2>
-    <p class="historia-dossier">${t('storyDossier')}</p>
-    <p class="historia-texto">${texto}</p>
-    <div class="acciones">
-      <button class="principal" type="button" data-accion="descend"><span>${completado ? t('descendAgain') : t('descend')}</span><kbd>↵</kbd></button>
-      <button type="button" data-accion="back"><span>${t('back')}</span><kbd>Esc</kbd></button>
+    <header class="historia-cabeza">
+      <div>
+        <p class="kicker">${t('actLabel', { n: acto.id, name: nombreActoTxt })} · ${t('levelCell', { n: indice + 1 })}</p>
+        <h2 class="historia-titulo">${nombre}</h2>
+        <p class="historia-dossier">${t('storyDossier')}</p>
+      </div>
+      ${botonVolver()}
+    </header>
+    <figure class="historia-escena">${arteHistoria(escena.arte)}<figcaption>${dosDigitos(indice + 1)} / ${NIVELES.length} · ${t('preview')}</figcaption></figure>
+    ${dialogo}
+    <div class="historia-acciones">
+      <button class="historia-marchar" type="button" data-accion="${accion}"><span>${etiquetaAccion}</span><kbd>↵</kbd></button>
+      ${escena.esDialogo && haySiguiente ? `<button class="historia-saltar" type="button" data-accion="storySkip">${t('storySkip')}</button>` : ''}
+      <button class="historia-volver" type="button" data-accion="back">${t('back')}<kbd>Esc</kbd></button>
     </div>
   </div>`);
   pantalla('story');
@@ -2924,66 +3543,682 @@ function mostrarHistoria(indice) {
   enfocarPrimero();
 }
 
+function tonoDificultad(id) {
+  return ({
+    beginner: '#72c78b',
+    intermediate: '#79aef0',
+    expert: '#e4c263',
+    master: '#e99861',
+    nightmare: '#e36d78',
+  })[id] || '#aaa';
+}
+
+function tarjetaDificultadHTML(dificultad, indice, personalizada = false) {
+  const mejor = personalizada ? 0 : (guardado.best[dificultad.id] || 0);
+  const nombre = personalizada ? t('diffCustom') : nombreDificultad(dificultad.id);
+  const filas = personalizada ? guardado.custom.filas : dificultad.filas;
+  const columnas = personalizada ? guardado.custom.columnas : dificultad.columnas;
+  const minas = personalizada ? guardado.custom.minas : dificultad.minas;
+  const etiqueta = personalizada
+    ? t('customTagCard', { rows: filas, columns: columnas, mines: minas })
+    : `${columnas} × ${filas} · ${minas} ${unitMinas(minas)}`;
+  const accion = personalizada ? 'playCustom' : `play:${dificultad.id}`;
+  const hard = dificultad.id === MOD_HARD;
+  const bloqueado = hard && !(guardado.best.nightmare > 0);
+  const bestText = mejor > 0 ? formatoTiempo(mejor) : t('noRecord');
+  const numero = dosDigitos(indice + 1);
+  const tono = personalizada ? '#aaa' : dificultad.id === MOD_HARD ? '#ff454d' : tonoDificultad(dificultad.id);
+  return `<button type="button" class="dificultad-card${personalizada ? ' dificultad-custom' : ''}${hard ? ' dificultad-hard' : ''}${bloqueado ? ' bloqueado' : ''}" data-accion="${bloqueado ? '' : accion}"${bloqueado ? ' disabled aria-disabled="true"' : ''} style="--tono:${tono};--retraso:${indice * 35}ms" aria-label="${numero} · ${nombre} · ${etiqueta} · ${hard && bloqueado ? t('modifierUnlock', { difficulty: nombreDificultad('nightmare') }) : `${t('record')} ${bestText}`}">
+    <span class="dificultad-numero">${numero}</span>
+    <h3>${nombre}</h3>
+    <p class="dificultad-detalle">${hard && bloqueado ? `🔒 ${t('modifierUnlock', { difficulty: nombreDificultad('nightmare') })}` : etiqueta}</p>
+    <div class="dificultad-record"><span>${t('record')}</span><b>${bestText}</b></div>
+  </button>`;
+}
+
+function reglaModificador(id) {
+  return MODIFICADORES.find((mod) => mod.id === id)?.regla || 'modifierModeTag';
+}
+
+function tarjetaModificadorHTML(modificador, indice, seleccionado = false) {
+  const abierto = (guardado.best[modificador.desbloqueo] || 0) > 0;
+  const numero = dosDigitos(indice + 1);
+  const nombre = t(modifierNameKey(modificador.id));
+  const lockText = t('modifierUnlock', { difficulty: nombreDificultad(modificador.desbloqueo) });
+  const detalle = `${modificador.tablero.columnas} × ${modificador.tablero.filas} · ${modificador.tablero.minas} ${unitMinas(modificador.tablero.minas)}`;
+  const className = `modificador-card modificador-${modificador.id.replace('modifier-', '')}${abierto ? ' disponible' : ' bloqueado'}${seleccionado ? ' seleccionado' : ''}`;
+  const action = abierto ? `toggleMenuModifier:${modificador.id}` : '';
+  const disabled = abierto ? '' : ' disabled aria-disabled="true"';
+  return `<button type="button" class="${className}"${action ? ` data-accion="${action}"` : ''}${disabled} aria-pressed="${seleccionado}" style="--tono:${modificador.color};--retraso:${(DIFICULTADES.length + indice) * 35}ms" aria-label="${nombre} · ${detalle} · ${abierto ? t(reglaModificador(modificador.id)) : lockText}">
+    <span class="modificador-numero">${numero}</span>
+    <h3>${nombre}</h3>
+    <p class="modificador-estado">${abierto ? t(reglaModificador(modificador.id)) : lockText}</p>
+    <span class="modificador-tablero">${detalle}</span>
+    ${abierto ? `<span class="modificador-seleccion">${seleccionado ? '✓' : '+'}</span>` : ''}
+  </button>`;
+}
+
+function modifierNameKey(id) {
+  return MODIFICADORES.find((mod) => mod.id === id)?.nombre || 'modifierModeTag';
+}
+
 function mostrarDificultades() {
   app.juego = null;
-  const filas = DIFICULTADES.map((d, i) => {
-    const best = guardado.best[d.id];
-    const clave = d.id === 'beginner' ? 'Beginner' : d.id === 'intermediate' ? 'Intermediate' : 'Expert';
-    return filaHTML({
-      accion: `play:${d.id}`,
-      idx: i,
-      nombre: t(`diff${clave}`),
-      detalle: t(`diff${clave}Tag`),
-      derecha: best > 0 ? formatoTiempo(best) : '—',
-    });
-  });
-  filas.push(filaHTML({
-    accion: 'playCustom',
-    idx: DIFICULTADES.length,
-    nombre: t('diffCustom'),
-    detalle: detalleCustom(),
-    derecha: t('custom').toLowerCase(),
-  }));
-  ponerOverlay(`<div class="panel">
-    ${cabeceraPanel(t('difficulty'), botonVolver())}
-    <nav class="filas" aria-label="${t('difficulty')}">${filas.join('')}</nav>
+  const tarjetas = DIFICULTADES.map((d, i) => tarjetaDificultadHTML(d, i)).join('');
+  const hardSpec = MODIFICADORES.find((mod) => mod.id === MOD_HARD);
+  const hardCard = tarjetaDificultadHTML({ id: MOD_HARD, ...hardSpec.tablero }, DIFICULTADES.length);
+  const custom = tarjetaDificultadHTML(guardado.custom, DIFICULTADES.length + 1, true);
+  ponerOverlay(`<div class="panel dificultad-panel">
+    <div class="niveles-cabeza">
+      <div><p class="kicker">${t('play')}</p><h2 class="campana-titulo">${t('difficulty')}</h2></div>
+      ${botonVolver()}
+    </div>
+    <p class="grupo">${t('classicModes')}</p>
+    <div class="dificultad-grid" aria-label="${t('difficulty')}">${tarjetas}${hardCard}${custom}</div>
   </div>`);
   pantalla('modes');
   hudMenu(t('difficulty'));
   enfocarPrimero();
 }
 
-function filaPasoHTML({ idx, nombre, campo, delta, valor }) {
+function mostrarMenuDificultad(modo, focoAccion = null, preservarScroll = false) {
+  if (!esDificultadFija(modo) && modo !== MOD_HARD) return;
+  const cfg = configDeModo(modo);
+  if (!cfg) return;
+  if (modo === MOD_HARD && !(guardado.best.nightmare > 0)) {
+    audio.play('locked');
+    mostrarDificultades();
+    return;
+  }
+  if (app.dificultadSel !== modo) app.modificadoresMenu = [];
+  app.juego = null;
+  app.dificultadSel = modo;
+  const scrollPrevio = preservarScroll ? el.overlay.scrollTop : 0;
+  const esHard = modo === MOD_HARD;
+  const nombre = nombreDificultad(modo);
+  const hardSpec = MODIFICADORES.find((mod) => mod.id === MOD_HARD);
+  const modificadores = MODIFICADORES.filter((mod) => mod.id !== MOD_HARD)
+    .map((mod, indice) => tarjetaModificadorHTML(mod, indice, app.modificadoresMenu.includes(mod.id))).join('');
+  ponerOverlay(`<div class="panel dificultad-detalle-panel">
+    <div class="niveles-cabeza">
+      <div><p class="kicker">${t('difficulty')}</p><h2 class="campana-titulo">${nombre}</h2></div>
+      ${botonVolver()}
+    </div>
+    <div class="play-overview dificultad-detalle-overview">
+      <aside class="play-preview" aria-label="${t('modePreviewTitle')}">
+        <div class="play-preview-heading"><p class="kicker" id="demo-titulo">${t('preview')}</p><span class="play-preview-live"><i></i>${t('previewLive')}</span></div>
+        <canvas id="demo" aria-label="${t('modePreviewTitle')}"></canvas>
+        <p class="nota" id="demo-nota"></p>
+      </aside>
+      <section class="dificultad-detalle-info" style="--tono:${esHard ? hardSpec.color : tonoDificultad(modo)}">
+        <p class="dificultad-detalle">${cfg.columnas} × ${cfg.filas} · ${cfg.minas} ${unitMinas(cfg.minas)}</p>
+        ${esHard ? `<p class="run-preview-note destacado">${t('hardModNote')}</p>` : ''}
+        <button class="principal" type="button" data-accion="startSelectedDifficulty:${modo}"><span>${t('start')}</span><kbd>↵</kbd></button>
+      </section>
+    </div>
+    <p class="grupo">${t('modifiers')}</p>
+    ${esHard
+      ? `<p class="modificadores-ayuda">${t('previewAllRules')}</p><div class="run-preview-mix">${MODIFICADORES.filter((mod) => mod.id !== MOD_HARD).map((mod) => modificadorPreviewHTML(mod, MODS_HARD_ACTIVOS, true, modo)).join('')}</div>`
+      : `<p class="modificadores-ayuda">${t('modifierChooseBeforeStart')}</p><div class="modificador-grid" aria-label="${t('modifiers')}">${modificadores}</div>`}
+  </div>`);
+  pantalla('difficultyMenu');
+  hudMenu(nombre);
+  if (preservarScroll) el.overlay.scrollTop = scrollPrevio;
+  if (app.demoModo !== modo || !app.demo) crearDemo(modo);
+  else {
+    el.demoCtx = null;
+    ajustarLienzoDemo();
+    pintarTituloDemo();
+    renderDemo();
+  }
+  const filas = filasDelOverlay();
+  focoIndice = focoAccion ? filas.findIndex((fila) => fila.getAttribute('data-accion') === focoAccion) : 0;
+  if (focoIndice < 0) focoIndice = 0;
+  pintarFoco(false);
+}
+
+function alternarModificadorMenu(id) {
+  if (app.pantalla !== 'difficultyMenu' || app.dificultadSel === MOD_HARD) return;
+  const spec = MODIFICADORES.find((mod) => mod.id === id && mod.id !== MOD_HARD);
+  if (!spec || !(guardado.best[spec.desbloqueo] > 0)) {
+    audio.play('locked');
+    return;
+  }
+  const activos = new Set(app.modificadoresMenu);
+  if (activos.has(id)) activos.delete(id);
+  else activos.add(id);
+  app.modificadoresMenu = MODIFICADORES.filter((mod) => activos.has(mod.id)).map((mod) => mod.id);
+  audio.play('ui');
+  const boton = el.overlay.querySelector(`[data-accion="toggleMenuModifier:${id}"]`);
+  const contenedor = boton && boton.closest ? boton.closest('.modificador-grid') : null;
+  if (contenedor && boton.classList && typeof boton.setAttribute === 'function') {
+    const seleccionado = activos.has(id);
+    boton.classList.toggle('seleccionado', seleccionado);
+    boton.setAttribute('aria-pressed', String(seleccionado));
+    const marca = boton.querySelector('.modificador-seleccion');
+    if (marca) marca.textContent = seleccionado ? '✓' : '+';
+    return;
+  }
+  mostrarMenuDificultad(app.dificultadSel, `toggleMenuModifier:${id}`, true);
+}
+
+function empezarDesdeMenuDificultad(modo) {
+  if (modo !== app.dificultadSel) return;
+  if (modo === MOD_HARD) {
+    app.modo = MOD_HARD;
+    app.nivel = null;
+    app.modificadoresActivos = MODS_HARD_ACTIVOS.slice();
+    audio.precargarModificadores();
+    if (guardado.animacionMod && !sinMovimiento()) mostrarIntroMod();
+    else {
+      audio.pararMusica(0.2);
+      iniciarHardMod(false);
+    }
+    return;
+  }
+  empezarPartida(modo, null, app.modificadoresMenu);
+}
+
+function iniciarVistaPrevia(modo, volver = 'modes', regresarModo = null) {
+  if (!configDeModo(modo)) return;
+  const spec = MODIFICADORES.find((mod) => mod.id === modo);
+  const activos = modo === MOD_HARD
+    ? MODS_HARD_ACTIVOS.slice()
+    : spec ? [modo] : [];
+  app.preRun = { modo, volver, regresarModo, modificadores: activos };
+  pintarVistaPrevia();
+}
+
+function muestraTableroPreview(cfg) {
+  const muestra = new Game(cfg);
+  const centroX = Math.floor(cfg.columnas / 2);
+  const centroY = Math.floor(cfg.filas / 2);
+  muestra.pulsar(centroX, centroY);
+  const inicioX = Math.max(0, Math.min(cfg.columnas - 7, centroX - 3));
+  const inicioY = Math.max(0, Math.min(cfg.filas - 5, centroY - 2));
+  const celdas = [];
+  for (let dy = 0; dy < 5; dy += 1) {
+    for (let dx = 0; dx < 7; dx += 1) {
+      const x = inicioX + dx;
+      const y = inicioY + dy;
+      if (!muestra.dentro(x, y)) {
+        celdas.push('cerrada');
+        continue;
+      }
+      const celda = muestra.tablero.celdas[muestra.indice(x, y)];
+      celdas.push(!celda.revelada ? 'cerrada' : celda.mina ? 'mina' : celda.adj ? String(celda.adj) : 'vacia');
+    }
+  }
+  return celdas;
+}
+
+function teselaPreviewHTML(tipo) {
+  const numero = /^[1-8]$/.test(tipo);
+  const marca = tipo === 'mina' ? '✹' : numero ? tipo : '';
+  const clase = tipo === 'vacia' || numero ? 'abierta numero' : tipo === 'mina' ? 'mina' : 'cerrada';
+  return `<span class="run-preview-cell ${clase}">${marca}</span>`;
+}
+
+function modificadorPreviewHTML(mod, activos, hard, modoBase) {
+  const activo = activos.includes(mod.id);
+  const fijo = mod.id === modoBase;
+  const desbloqueado = (guardado.best[mod.desbloqueo] || 0) > 0;
+  if (hard) {
+    const detalle = mod.id === MOD_COUNTDOWN ? t('hardCountdownRule') : t(mod.regla);
+    return `<span class="run-preview-pill activo" style="--tono:${mod.color}"><i></i><span><b>${t(mod.nombre)}</b><small>${detalle}</small></span></span>`;
+  }
+  const bloqueado = !desbloqueado && !activo;
+  const etiqueta = fijo
+    ? t('previewSelected')
+    : bloqueado
+      ? t('modifierUnlock', { difficulty: nombreDificultad(mod.desbloqueo) })
+      : t(mod.regla);
+  const noEditable = bloqueado || fijo;
+  return `<button type="button" class="run-preview-toggle${activo ? ' activo' : ''}${bloqueado ? ' bloqueado' : ''}${fijo ? ' fijo' : ''}" data-accion="togglePreviewModifier:${mod.id}" aria-pressed="${activo}"${noEditable ? ' disabled aria-disabled="true"' : ''} style="--tono:${mod.color}">
+    <span class="run-preview-check" aria-hidden="true">${activo ? '✓' : '+'}</span>
+    <span class="run-preview-toggle-copy"><b>${t(mod.nombre)}</b><small>${etiqueta}</small></span>
+  </button>`;
+}
+
+function pintarVistaPrevia(focoAccion = null) {
+  if (!app.preRun) return;
+  const { modo, volver, modificadores } = app.preRun;
+  const hard = modo === MOD_HARD;
+  const cfg = configConModificadores(modo, modificadores);
+  if (!cfg) return;
+  const nombre = nombreDificultad(modo);
+  const hardMod = hard ? MODIFICADORES.find((mod) => mod.id === MOD_HARD) : null;
+  const reglas = MODIFICADORES.filter((mod) => mod.id !== MOD_HARD);
+  const tiles = muestraTableroPreview(cfg);
+  const ajustes = hard
+    ? `<p class="run-preview-note destacado">${t('hardModNote')}</p>`
+    : `<p class="run-preview-note">${modificadores.length ? t('previewModifiedNote') : t('previewClassicNote')}</p>`;
+  const listaReglas = hard
+    ? `<div class="run-preview-mix">${reglas.map((mod) => modificadorPreviewHTML(mod, modificadores, true, modo)).join('')}</div>`
+    : `<div class="run-preview-options">${reglas.map((mod) => modificadorPreviewHTML(mod, modificadores, false, modo)).join('')}</div>`;
+  const regresar = volver === 'custom' ? 'backCustomPreview' : 'cancelRunPreview';
+  ponerOverlay(`<section class="panel run-preview-panel">
+    <header class="run-preview-head">
+      <div><p class="kicker">${t('runPreviewKicker')}</p><h2>${t('runPreviewTitle')}</h2></div>
+      <button class="ghost" type="button" data-accion="${regresar}">${t('back')}<kbd>Esc</kbd></button>
+    </header>
+    <div class="run-preview-layout">
+      <article class="run-preview-showcase" style="--tono:${hardMod ? hardMod.color : tonoDificultad(modo)}">
+        <div class="run-preview-board" aria-hidden="true">${tiles.map(teselaPreviewHTML).join('')}</div>
+        <p class="kicker">${hard ? t('hardModTag') : t('runPreviewKicker')}</p>
+        <h3>${nombre}</h3>
+        ${ajustes}
+      </article>
+      <section class="run-preview-rules">
+        <div class="run-preview-section-head"><p class="grupo">${t('previewModifiersTitle')}</p><small>${hard ? t('previewAllRules') : t('previewModifiersHint')}</small></div>
+        ${listaReglas}
+      </section>
+    </div>
+    <div class="acciones run-preview-actions">
+      <button class="principal" type="button" data-accion="confirmRunPreview"><span>${t('start')}</span><kbd>↵</kbd></button>
+    </div>
+  </section>`);
+  pantalla('runPreview');
+  hudMenu(nombre);
+  const filas = filasDelOverlay();
+  focoIndice = focoAccion ? filas.findIndex((fila) => fila.getAttribute('data-accion') === focoAccion) : 0;
+  if (focoIndice < 0) focoIndice = 0;
+  pintarFoco();
+}
+
+function alternarModificadorPreview(id) {
+  if (!app.preRun || app.preRun.modo === MOD_HARD) return;
+  const spec = MODIFICADORES.find((mod) => mod.id === id && mod.id !== MOD_HARD);
+  if (!spec || id === app.preRun.modo || (!(guardado.best[spec.desbloqueo] > 0) && !app.preRun.modificadores.includes(id))) {
+    audio.play('locked');
+    return;
+  }
+  const activos = new Set(app.preRun.modificadores);
+  if (activos.has(id)) activos.delete(id);
+  else activos.add(id);
+  app.preRun.modificadores = [...activos];
+  audio.play('ui');
+  pintarVistaPrevia(`togglePreviewModifier:${id}`);
+}
+
+function cancelarVistaPrevia() {
+  const volver = app.preRun && app.preRun.volver;
+  const modo = app.preRun && app.preRun.modo;
+  const regresarModo = app.preRun && app.preRun.regresarModo;
+  app.preRun = null;
+  if (volver === 'custom') mostrarPersonalizada();
+  else if (volver === 'difficultyMenu') mostrarMenuDificultad(regresarModo || modo);
+  else mostrarDificultades();
+}
+
+function confirmarVistaPrevia() {
+  if (!app.preRun) return;
+  const { modo, modificadores } = app.preRun;
+  app.modificadoresActivos = modo === MOD_HARD ? MODS_HARD_ACTIVOS.slice() : modificadores.slice();
+  app.preRun = null;
+  if (modo === MOD_HARD) {
+    app.modo = MOD_HARD;
+    app.nivel = null;
+    audio.precargarModificadores();
+    if (guardado.animacionMod && !sinMovimiento()) mostrarIntroMod();
+    else {
+      audio.pararMusica(0.2);
+      iniciarHardMod(false);
+    }
+    return;
+  }
+  empezarPartida(modo, null, modificadores);
+}
+
+function mostrarIntroMod(iniciarAudio = true) {
+  if (iniciarAudio) {
+    app.modIntroTail = false;
+    app.modIntroToken += 1;
+    app.modIntroDuration = MOD_INTRO_FALLBACK_SEGUNDOS;
+  }
+  const token = app.modIntroToken;
+  ponerOverlay(`<section class="mod-intro" aria-label="${t('modifierIntroTitle')}"><canvas id="mod-intro-portal" aria-hidden="true"></canvas></section>`);
+  pantalla('modifierIntro');
+  hudMenu(t('hardModName'));
+  enfocarPrimero();
+  if (!iniciarAudio) return;
+  app.modIntroFallbackStart = performance.now();
+  Promise.all([
+    audio.musica('introMod', 0, 0.28, () => {
+      if (token !== app.modIntroToken) return;
+      if (app.pantalla === 'modifierIntro') iniciarHardMod(true);
+      else if (app.modIntroTail) {
+        app.modIntroTail = false;
+        audio.musica('hardMod', 0, 1.0);
+      }
+    }),
+    audio.duracionMusica('introMod'),
+  ]).then(([, duracion]) => {
+    if (token !== app.modIntroToken) return;
+    app.modIntroDuration = duracion || MOD_INTRO_FALLBACK_SEGUNDOS;
+    app.modIntroFallbackStart = performance.now();
+  });
+}
+
+function iniciarHardMod(desdeFinalIntro = false) {
+  app.modIntroTail = Boolean(desdeFinalIntro);
+  empezarPartida(MOD_HARD, null, MODS_HARD_ACTIVOS);
+}
+
+function saltarIntroMod() {
+  app.modIntroToken += 1;
+  app.modIntroTail = false;
+  audio.pararMusica(0.2);
+  iniciarHardMod(false);
+}
+
+function abrirHardMod() {
+  const requisito = MODIFICADORES.find((mod) => mod.id === MOD_HARD)?.desbloqueo;
+  if (!requisito || !(guardado.best[requisito] > 0)) {
+    audio.play('locked');
+    mostrarDificultades();
+    return;
+  }
+  iniciarVistaPrevia(MOD_HARD);
+}
+
+function tiempoIntroMod() {
+  const audioTime = audio.tiempoMusica('introMod');
+  return audioTime === null
+    ? Math.max(0, (performance.now() - app.modIntroFallbackStart) / 1000)
+    : audioTime;
+}
+
+function renderIntroMod() {
+  const canvas = document.getElementById('mod-intro-portal');
+  if (!canvas) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const rect = canvas.getBoundingClientRect();
+  const width = Math.max(1, rect.width);
+  const height = Math.max(1, rect.height);
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const segundos = tiempoIntroMod();
+  const progreso = Math.min(1, segundos / MOD_INTRO_PORTAL_SEGUNDOS);
+  const smooth = progreso * progreso * (3 - 2 * progreso);
+  const energia = audio.nivelMusica();
+  const pulso = Math.min(1, energia.nivel * 2.6 + energia.graves * 1.05 + (energia.transiente || 0) * 0.75);
+  const cx = width / 2;
+  const cy = height * 0.52;
+  const radioMax = Math.max(26, Math.min(width, height) * 0.38);
+  const giro = segundos * (0.22 + pulso * 0.16);
+
+  const resplandor = ctx.createRadialGradient(cx, cy, 2, cx, cy, radioMax * 1.65);
+  resplandor.addColorStop(0, `rgba(255,24,31,${0.08 + pulso * 0.22})`);
+  resplandor.addColorStop(0.38, `rgba(255,0,20,${0.035 + pulso * 0.09})`);
+  resplandor.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = resplandor;
+  ctx.fillRect(0, 0, width, height);
+
+  for (let ring = 4; ring >= 0; ring -= 1) {
+    const phase = Math.max(0, smooth - ring * 0.085);
+    const radius = 3 + radioMax * (0.2 + phase * 0.8) + pulso * (5 + ring * 2);
+    const alpha = 0.12 + phase * 0.62 + pulso * 0.12;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, radius, radius * (0.46 + phase * 0.22), -giro * (ring % 2 ? 1 : -1), 0, Math.PI * 2);
+    ctx.strokeStyle = ring === 0 ? `rgba(255,42,48,${alpha})` : `rgba(242,242,242,${alpha * 0.68})`;
+    ctx.lineWidth = ring === 0 ? 1.5 + pulso * 3 : 1;
+    ctx.stroke();
+  }
+
+  const marcas = Math.floor(8 + smooth * 52);
+  for (let i = 0; i < marcas; i += 1) {
+    const angle = (i / marcas) * Math.PI * 2 + giro;
+    const inner = radioMax * (0.34 + smooth * 0.12);
+    const outer = radioMax * (0.46 + smooth * 0.44 + pulso * 0.04);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * inner, cy + Math.sin(angle) * inner);
+    ctx.lineTo(cx + Math.cos(angle) * outer, cy + Math.sin(angle) * outer);
+    ctx.strokeStyle = i % 5 === 0 ? `rgba(255,43,43,${0.22 + pulso * 0.5})` : `rgba(235,235,235,${0.08 + smooth * 0.3})`;
+    ctx.lineWidth = i % 5 === 0 ? 2 : 1;
+    ctx.stroke();
+  }
+
+  if (progreso >= 1 && app.pantalla === 'modifierIntro') {
+    iniciarHardMod(true);
+  }
+}
+
+const fxHard = { golpe: 0, destello: 0, ultimoGolpe: 0, ultimaMuestra: 0, horaAnterior: null };
+
+function renderFondoHard() {
+  const canvas = el.modAtmosfera;
+  if (!canvas) return;
+  if (app.modo !== MOD_HARD || !['playing', 'paused'].includes(app.pantalla)) {
+    canvas.hidden = true;
+    fxHard.golpe = 0;
+    fxHard.destello = 0;
+    fxHard.ultimaMuestra = 0;
+    fxHard.horaAnterior = null;
+    return;
+  }
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const width = el.stage.clientWidth || window.innerWidth;
+  const height = el.stage.clientHeight || window.innerHeight;
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+  }
+  canvas.hidden = false;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const audioFrame = audio.nivelMusica();
+  const horaMusica = audio.tiempoMusica('hardMod') ?? 0;
+  const ease = (valor) => {
+    const x = Math.max(0, Math.min(1, valor));
+    return x * x * (3 - 2 * x);
+  };
+  const entraPausa = ease((horaMusica - HARD_BREAK_START) / 0.07);
+  const salePausa = ease((horaMusica - (HARD_RETURN_START - 0.02)) / 0.22);
+  const silencioMusical = Math.max(0, entraPausa - salePausa);
+  const regreso = ease((horaMusica - HARD_RETURN_START) / (HARD_RETURN_DURATION * 0.83));
+  const nivel = Math.min(1, audioFrame.nivel * 1.12 + audioFrame.medios * 0.18);
+  const graves = audioFrame.graves;
+  const agudos = audioFrame.agudos;
+  const ahora = performance.now();
+  const dt = fxHard.ultimaMuestra ? Math.min(80, ahora - fxHard.ultimaMuestra) : 16;
+  const retornoMusical = fxHard.horaAnterior !== null
+    && fxHard.horaAnterior < HARD_RETURN_START && horaMusica >= HARD_RETURN_START;
+  fxHard.ultimaMuestra = ahora;
+  if (retornoMusical) {
+    fxHard.destello = 1;
+    audio.retornoHard();
+  }
+  if (audioFrame.transiente > 0.72 && ahora - fxHard.ultimoGolpe > 1250 && silencioMusical < 0.2) {
+    fxHard.golpe = Math.max(fxHard.golpe, Math.min(0.78, audioFrame.transiente * 0.86));
+    fxHard.ultimoGolpe = ahora;
+    audio.pulsoHard(audioFrame.transiente);
+  }
+  fxHard.horaAnterior = horaMusica;
+  fxHard.golpe *= Math.exp(-dt / 520);
+  fxHard.destello *= Math.exp(-dt / 760);
+  const impacto = fxHard.golpe;
+  const destello = fxHard.destello;
+  const atenuacion = 1 - silencioMusical * 0.96;
+  const intensidad = (0.84 + nivel * 0.5 + regreso * 0.26 + impacto * 0.12 + destello * 0.3) * atenuacion;
+
+  const cx = width * 0.5;
+  const cy = height * 0.52;
+  const radioMax = Math.max(width, height);
+  const gradient = ctx.createRadialGradient(cx, cy, Math.min(width, height) * 0.025, cx, cy, radioMax * 0.78);
+  gradient.addColorStop(0, `rgba(255,8,24,${(0.075 + intensidad * 0.1 + graves * 0.08 + destello * 0.24) * atenuacion})`);
+  gradient.addColorStop(0.4, `rgba(176,0,15,${(0.08 + graves * 0.14 + regreso * 0.08 + destello * 0.16) * atenuacion})`);
+  gradient.addColorStop(1, `rgba(18,0,2,${(0.035 + agudos * 0.05) * atenuacion})`);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, width, height);
+
+  const edadRegreso = horaMusica - HARD_RETURN_START;
+  if (destello > 0.015 || (edadRegreso >= 0 && edadRegreso <= HARD_RETURN_DURATION)) {
+    const barrido = ease(Math.max(0, edadRegreso) / HARD_RETURN_DURATION);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const luz = ctx.createRadialGradient(cx, cy, 0, cx, cy, radioMax * 0.68);
+    luz.addColorStop(0, `rgba(255,28,38,${destello * 0.34 + regreso * 0.12})`);
+    luz.addColorStop(0.3, `rgba(255,8,24,${destello * 0.2 + regreso * 0.06})`);
+    luz.addColorStop(1, 'rgba(255,0,0,0)');
+    ctx.fillStyle = luz;
+    ctx.fillRect(0, 0, width, height);
+    for (let aro = 0; aro < 3; aro += 1) {
+      const avance = Math.max(0, barrido - aro * 0.14);
+      if (avance >= 1) continue;
+      const radio = Math.max(width, height) * (0.045 + avance * 0.7);
+      ctx.beginPath();
+      ctx.arc(cx, cy, radio, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255,48,57,${destello * (0.32 - aro * 0.07) + (1 - avance) * 0.16})`;
+      ctx.lineWidth = 1.5 + destello * (3.5 - aro * 0.6);
+      ctx.shadowColor = 'rgba(255,30,40,.75)';
+      ctx.shadowBlur = 24 + destello * 30;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  const espectro = audioFrame.espectro;
+  if (!espectro || !espectro.length) return;
+  const bloques = Math.min(32, espectro.length);
+  const pasoX = width / bloques;
+  const pasoY = height / bloques;
+  for (let i = 0; i < bloques; i += 1) {
+    const energia = Math.min(1, espectro[i] * 1.08 + impacto * 0.2 + regreso * 0.16 + destello * 0.36) * atenuacion;
+    if (energia < 0.045) continue;
+    const alpha = Math.min(0.7, 0.075 + energia * 0.44);
+    ctx.fillStyle = `rgba(255,46,55,${alpha})`;
+    const ancho = Math.max(2, pasoX * 0.3);
+    const alto = 1 + energia * (2 + graves * 5);
+    const y = i * pasoY;
+    ctx.fillRect(i * pasoX, 0, ancho, alto);
+    ctx.fillRect(width - ancho, y, alto, Math.max(2, pasoY * 0.3));
+    ctx.fillRect(width - (i + 1) * pasoX, height - alto, ancho, alto);
+    ctx.fillRect(0, height - y - pasoY * 0.3, alto, Math.max(2, pasoY * 0.3));
+  }
+}
+
+function iconoBloqueadoHTML() {
+  return '<svg class="custom-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>';
+}
+
+function botonPasoHTML(campo, delta, nombre, bloqueado, titulo) {
+  const direccion = delta < 0 ? 'minus' : 'plus';
+  const simbolo = bloqueado ? iconoBloqueadoHTML() : delta < 0 ? '−' : '+';
+  const etiqueta = bloqueado
+    ? t(titulo)
+    : t(direccion === 'minus' ? 'customDecrease' : 'customIncrease', { field: nombre });
+  return `<button class="paso-control${bloqueado ? ' bloqueado' : ''}" type="button" data-paso="${campo}:${delta}" aria-label="${etiqueta}" title="${etiqueta}"${bloqueado ? ' disabled aria-disabled="true"' : ''}>${simbolo}</button>`;
+}
+
+function filaPasoHTML({ idx, nombre, campo, valor, min, max }) {
+  const inferior = valor <= min;
+  const superior = valor >= max;
   return `<div class="row paso-row" data-campo="${campo}" role="group" aria-label="${nombre}">
     <span class="row-idx">${dosDigitos(idx + 1)}</span>
     <span class="row-name">${nombre}</span>
     <span class="paso">
-      <button type="button" data-paso="${campo}:-1" aria-label="− ${nombre}">−</button>
+      ${botonPasoHTML(campo, -1, nombre, inferior, 'customMinReached')}
       <b>${valor}</b>
-      <button type="button" data-paso="${campo}:1" aria-label="+ ${nombre}">+</button>
+      ${botonPasoHTML(campo, 1, nombre, superior, 'customMaxReached')}
     </span>
   </div>`;
 }
 
+const PLANTILLAS_PERSONALIZADAS = {
+  compact: { filas: 9, columnas: 9, minas: 10 },
+  balanced: { filas: 16, columnas: 16, minas: 40 },
+  wide: { filas: 16, columnas: 30, minas: 99 },
+};
+
+function vistaCampoPersonalizadoHTML(c) {
+  const columnas = Math.max(5, Math.min(11, Math.round(Math.sqrt(42 * c.columnas / c.filas))));
+  const filas = Math.max(3, Math.min(9, Math.round(42 / columnas)));
+  const total = columnas * filas;
+  const minas = Math.round(total * c.minas / (c.filas * c.columnas));
+  const puntuacion = (indice) => {
+    let valor = Math.imul(indice + 1, 0x45d9f3b) >>> 0;
+    valor = Math.imul(valor ^ (valor >>> 16), 0x45d9f3b) >>> 0;
+    return ((valor ^ (valor >>> 16)) >>> 0) / 4294967296;
+  };
+  const seleccionadas = new Set(Array.from({ length: total }, (_, indice) => indice)
+    .sort((a, b) => puntuacion(a) - puntuacion(b)).slice(0, minas));
+  const celdas = Array.from({ length: total }, (_, indice) => {
+    const score = puntuacion(indice);
+    return `<i class="custom-preview-cell${seleccionadas.has(indice) ? ' mina' : ''}" data-score="${score.toFixed(5)}"></i>`;
+  }).join('');
+  return `<div class="custom-mini-board" style="--custom-columns:${columnas};--custom-ratio:${columnas} / ${filas}" aria-hidden="true">${celdas}</div>`;
+}
+
+function plantillaSeleccionada(id, c) {
+  const plantilla = PLANTILLAS_PERSONALIZADAS[id];
+  return plantilla && plantilla.filas === c.filas && plantilla.columnas === c.columnas && plantilla.minas === c.minas;
+}
+
+function botonPlantillaHTML(id, c) {
+  const plantilla = PLANTILLAS_PERSONALIZADAS[id];
+  const activa = plantillaSeleccionada(id, c);
+  return `<button class="custom-preset${activa ? ' activa' : ''}" type="button" data-accion="customPreset:${id}" aria-pressed="${activa}">
+    <b>${t(`customPreset${id[0].toUpperCase()}${id.slice(1)}`)}</b>
+    <small>${plantilla.columnas} × ${plantilla.filas} · ${plantilla.minas} ${unitMinas(plantilla.minas)}</small>
+  </button>`;
+}
+
 function mostrarPersonalizada(foco = 0) {
   const c = guardado.custom;
-  const { min, max } = limitesMinas(c.filas, c.columnas);
+  const { max } = limitesMinas(c.filas, c.columnas);
+  const pct = densidadCustom();
+  const salidaMinas = t('customMineOutput', { mines: c.minas, pct });
+  const minasMin = LIMITES_PERSONALIZADA.minasMin;
   const filas = [
-    filaPasoHTML({ idx: 0, nombre: t('customRows'), campo: 'filas', valor: c.filas }),
-    filaPasoHTML({ idx: 1, nombre: t('customColumns'), campo: 'columnas', valor: c.columnas }),
-    filaPasoHTML({ idx: 2, nombre: t('customMines'), campo: 'minas', valor: c.minas }),
+    filaPasoHTML({ idx: 0, nombre: t('customRows'), campo: 'filas', valor: c.filas, min: LIMITES_PERSONALIZADA.filasMin, max: LIMITES_PERSONALIZADA.filasMax }),
+    filaPasoHTML({ idx: 1, nombre: t('customColumns'), campo: 'columnas', valor: c.columnas, min: LIMITES_PERSONALIZADA.columnasMin, max: LIMITES_PERSONALIZADA.columnasMax }),
+    filaHTML({
+      accion: 'customStart',
+      idx: 2,
+      nombre: t('start'),
+      detalle: salidaMinas,
+      derecha: '↵',
+    }),
   ];
-  filas.push(filaHTML({
-    accion: 'customStart',
-    idx: 3,
-    nombre: t('start'),
-    detalle: t('density', { pct: densidadCustom() }),
-    derecha: '↵',
-  }));
-  ponerOverlay(`<div class="panel">
+  ponerOverlay(`<div class="panel custom-panel">
     ${cabeceraPanel(t('custom'), botonVolver())}
-    <div class="filas">${filas.join('')}</div>
-    <p class="nota">${t('customMines')}: ${min}–${max} · ${c.filas} × ${c.columnas}</p>
+    <p class="custom-intro">${t('customIntro')}</p>
+    <div class="custom-presets" role="group" aria-label="${t('customPresets')}">
+      ${Object.keys(PLANTILLAS_PERSONALIZADAS).map((id) => botonPlantillaHTML(id, c)).join('')}
+    </div>
+    <div class="custom-layout">
+      <section class="custom-controls">
+        <p class="grupo">${t('customShape')}</p>
+        <div class="filas">${filas.slice(0, 2).join('')}</div>
+        <div class="custom-density">
+          <label class="custom-density-head" for="custom-mines-range"><b>${t('customMines')}</b></label>
+          <span class="custom-mines-stepper" data-campo="minas" role="group" aria-label="${t('customMines')}">
+            ${botonPasoHTML('minas', -1, t('customMines'), c.minas <= minasMin, 'customMinReached')}
+            <output class="custom-mines-output">${salidaMinas}</output>
+            ${botonPasoHTML('minas', 1, t('customMines'), c.minas >= max, 'customMaxReached')}
+          </span>
+          <input id="custom-mines-range" type="range" min="${minasMin}" max="${max}" value="${c.minas}" aria-valuetext="${salidaMinas}" data-custom-mines>
+          <span class="custom-density-range"><small>${minasMin}</small><small>${max}</small></span>
+        </div>
+        <div class="filas custom-start">${filas[2]}</div>
+      </section>
+      <aside class="custom-preview">
+        <div class="custom-preview-head"><span class="kicker">${t('customFieldPreview')}</span><b>${c.columnas} × ${c.filas}</b></div>
+        ${vistaCampoPersonalizadoHTML(c)}
+        <div class="custom-density-meter" aria-hidden="true"><i style="width:${pct}%"></i></div>
+        <p class="custom-preview-caption">${t('customMineOutput', { mines: c.minas, pct })}</p>
+      </aside>
+    </div>
   </div>`);
   pantalla('custom');
   hudMenu(t('diffCustom'));
@@ -2992,14 +4227,73 @@ function mostrarPersonalizada(foco = 0) {
   pintarFoco();
 }
 
+function elegirPlantillaPersonalizada(id) {
+  const plantilla = PLANTILLAS_PERSONALIZADAS[id];
+  if (!plantilla) return;
+  guardado.custom = { ...plantilla };
+  guardar();
+  audio.play('ui');
+  mostrarPersonalizada(0);
+}
+
+function sincronizarBotonPaso(campo, delta, bloqueado, etiqueta) {
+  const selector = `[data-paso="${campo}:${delta}"]`;
+  const boton = el.overlay.querySelector(selector);
+  if (!boton) return;
+  const nombre = delta < 0 ? t('customDecrease', { field: etiqueta }) : t('customIncrease', { field: etiqueta });
+  const texto = bloqueado ? t(delta < 0 ? 'customMinReached' : 'customMaxReached') : nombre;
+  boton.disabled = bloqueado;
+  boton.classList.toggle('bloqueado', bloqueado);
+  boton.setAttribute('aria-disabled', String(bloqueado));
+  boton.setAttribute('aria-label', texto);
+  boton.setAttribute('title', texto);
+  boton.innerHTML = bloqueado ? iconoBloqueadoHTML() : delta < 0 ? '−' : '+';
+}
+
+function actualizarDensidadPersonalizada(valor) {
+  const c = { ...guardado.custom, minas: Number(valor) };
+  const { min, max } = limitesMinas(c.filas, c.columnas);
+  c.minas = Math.max(min, Math.min(max, Math.floor(c.minas) || min));
+  guardado.custom = c;
+  guardar();
+  const pct = densidadCustom();
+  const salida = t('customMineOutput', { mines: c.minas, pct });
+  const input = el.overlay.querySelector('[data-custom-mines]');
+  if (input) input.setAttribute('aria-valuetext', salida);
+  const output = el.overlay.querySelector('.custom-mines-output');
+  if (output) output.textContent = salida;
+  const caption = el.overlay.querySelector('.custom-preview-caption');
+  if (caption) caption.textContent = salida;
+  const meter = el.overlay.querySelector('.custom-density-meter i');
+  if (meter) meter.style.width = `${pct}%`;
+  el.overlay.querySelectorAll('.custom-preview-cell[data-score]').forEach((celda) => {
+    celda.classList.toggle('mina', Number(celda.getAttribute('data-score')) < c.minas / (c.filas * c.columnas));
+  });
+  el.overlay.querySelectorAll('.custom-preset[data-accion]').forEach((boton) => {
+    const id = boton.getAttribute('data-accion').slice('customPreset:'.length);
+    const activa = plantillaSeleccionada(id, c);
+    boton.classList.toggle('activa', Boolean(activa));
+    boton.setAttribute('aria-pressed', String(Boolean(activa)));
+  });
+  sincronizarBotonPaso('minas', -1, c.minas <= min, t('customMines'));
+  sincronizarBotonPaso('minas', 1, c.minas >= max, t('customMines'));
+  const inicio = el.overlay.querySelector('[data-accion="customStart"] .row-name small');
+  if (inicio) inicio.textContent = salida;
+}
+
 function pasoPersonalizado(campo, delta) {
   const c = { ...guardado.custom };
-  const limites = { filas: [5, 24], columnas: [5, 30], minas: [1, Math.floor(c.filas * c.columnas * 0.85)] };
-  c[campo] = (Number(c[campo]) || 0) + delta;
-  c.filas = Math.min(limites.filas[1], Math.max(limites.filas[0], c.filas));
-  c.columnas = Math.min(limites.columnas[1], Math.max(limites.columnas[0], c.columnas));
-  const minasMax = Math.max(1, Math.floor(c.filas * c.columnas * 0.85));
-  c.minas = Math.min(minasMax, Math.max(1, c.minas));
+  const limites = {
+    filas: [LIMITES_PERSONALIZADA.filasMin, LIMITES_PERSONALIZADA.filasMax],
+    columnas: [LIMITES_PERSONALIZADA.columnasMin, LIMITES_PERSONALIZADA.columnasMax],
+    minas: [LIMITES_PERSONALIZADA.minasMin, limitesMinas(c.filas, c.columnas).max],
+  };
+  if (!limites[campo]) return;
+  const antes = c[campo];
+  c[campo] = Math.max(limites[campo][0], Math.min(limites[campo][1], antes + delta));
+  if (c[campo] === antes) return;
+  const maxMinas = limitesMinas(c.filas, c.columnas).max;
+  c.minas = Math.max(LIMITES_PERSONALIZADA.minasMin, Math.min(maxMinas, c.minas));
   guardado.custom = c;
   guardar();
   audio.play('ui');
@@ -3025,16 +4319,27 @@ function pintarLienzoVacio() {
   ctx.fillRect(0, 0, vista.width, vista.height);
 }
 
-function empezarPartida(modo, nivel = null) {
+function empezarPartida(modo, nivel = null, modificadores = []) {
   app.demo = null;
   app.modo = modo;
   app.nivel = modo === 'campaign' ? nivel : null;
-  const cfg = modo === 'campaign' ? configNivel(nivel) : configDeModo(modo);
+  app.modificadoresActivos = modo === 'campaign' ? [] : [...new Set(modificadores)];
+  const cfg = modo === 'campaign'
+    ? configNivel(nivel)
+    : configConModificadores(modo, app.modificadoresActivos);
+  app.preRun = null;
   if (!cfg) {
     mostrarCampaña();
     return;
   }
   app.juego = new Game(cfg, eventosJuego);
+  if (modo === MOD_HARD) {
+    fxHard.golpe = 0;
+    fxHard.destello = 0;
+    fxHard.ultimoGolpe = 0;
+    fxHard.ultimaMuestra = 0;
+    fxHard.horaAnterior = null;
+  }
   casillaArmada = null;
   app.record = false;
   app.contado = false;
@@ -3053,7 +4358,7 @@ function empezarPartida(modo, nivel = null) {
 
 function reiniciarPartida() {
   if (app.modo === 'campaign' && app.nivel !== null) empezarPartida('campaign', app.nivel);
-  else empezarPartida(app.modo);
+  else empezarPartida(app.modo, null, app.modificadoresActivos);
 }
 
 function pausarJuego() {
@@ -3106,7 +4411,7 @@ function contabilizarFin(gano) {
 
     const siguiente = Math.min(NIVELES.length, app.nivel + 2);
     if (guardado.campaign.unlocked < siguiente) guardado.campaign.unlocked = siguiente;
-  } else if (gano && esDificultadFija(app.modo)) {
+  } else if (gano && (app.modo === MOD_HARD || (esDificultadFija(app.modo) && app.modificadoresActivos.length === 0))) {
     const prev = guardado.best[app.modo];
     if (prev === 0 || app.juego.tiempoMs < prev) {
       guardado.best[app.modo] = Math.max(1, Math.floor(app.juego.tiempoMs));
@@ -3132,17 +4437,22 @@ function eventosJuego(tipo, datos) {
     case 'unflag':
       audio.play('unflag');
       break;
-    case 'boom': {
+    case 'boom':
+    case 'timeout': {
+      const explosion = tipo === 'boom';
       contabilizarFin(false);
-      audio.pararAmbiente(0);
+      if (esModoModificador(app.modo)) audio.pararMusica(0);
+      else audio.pararAmbiente(0);
       activarLuto();
-      if (typeof navigator.vibrate === 'function') navigator.vibrate([50, 40, 90]);
-      audio.play('boom');
-      const destello = document.getElementById('flash');
-      if (destello) {
-        destello.classList.remove('activo');
-        void destello.offsetWidth;
-        destello.classList.add('activo');
+      if (explosion) {
+        if (typeof navigator.vibrate === 'function') navigator.vibrate([50, 40, 90]);
+        audio.play('boom');
+        const destello = document.getElementById('flash');
+        if (destello) {
+          destello.classList.remove('activo');
+          void destello.offsetWidth;
+          destello.classList.add('activo');
+        }
       }
       setTimeout(() => {
         if (app.juego === j && j.estado === 'perdido') mostrarFinPerdida();
@@ -3188,9 +4498,9 @@ function accionesFin({ hayMas }) {
 function mostrarFinGanada() {
   const j = app.juego;
   if (!j) return;
-  audio.musica('win', 0, 1.1);
-  const fija = esDificultadFija(app.modo);
+  audio.musica(esModoModificador(app.modo) ? 'winMod' : 'win', 0, 1.1);
   const enCampaña = app.modo === 'campaign';
+  const fija = app.modo === MOD_HARD || (esDificultadFija(app.modo) && !(j.cfg.modificadoresActivos && j.cfg.modificadoresActivos.length));
   const bestMs = enCampaña ? (guardado.campaign.best[app.nivel] || 0) : (fija ? guardado.best[app.modo] : 0);
   const aplicaRecord = enCampaña || fija;
   const notaRecord = !aplicaRecord
@@ -3277,7 +4587,7 @@ function ponerBarraFin({ variante, kicker, titulo, susurro, stats, parcela, acci
 function mostrarFinPerdida() {
   const j = app.juego;
   if (!j) return;
-  audio.musica('death', 0, 1.2);
+  audio.musica(esModoModificador(app.modo) ? 'deathMod' : 'death', 0, 1.2);
   const l = el.luto;
   if (!l || !l.classList.contains('revelado')) {
     activarLuto();
@@ -3340,18 +4650,18 @@ function mostrarPerfil() {
     return `<span class="${clases.join(' ')}"></span>`;
   }).join('');
   const records = [
-    filaStat(6, t('statsBeginner'), tiempo('beginner')),
-    filaStat(7, t('statsIntermediate'), tiempo('intermediate')),
-    filaStat(8, t('statsExpert'), tiempo('expert')),
+    ...DIFICULTADES.map((dificultad, indice) => filaStat(6 + indice, nombreDificultad(dificultad.id), tiempo(dificultad.id))),
+    filaStat(6 + DIFICULTADES.length, nombreDificultad(MOD_HARD), tiempo(MOD_HARD)),
   ].join('');
+  const indiceCampana = 7 + DIFICULTADES.length;
   const campana = [
-    filaStat(9, t('statsCampaign'), `${dosDigitos(hechos)}/${NIVELES.length} · ${t('statsCampaignTag')}`),
-    filaStat(10, t('statsCampaignTotal'), sumaMejores > 0 ? formatoTiempo(sumaMejores) : '—'),
-    filaStat(11, t('statsFieldTime'), s.timeMs > 0 ? formatoTiempo(s.timeMs) : '—'),
+    filaStat(indiceCampana, t('statsCampaign'), `${dosDigitos(hechos)}/${NIVELES.length} · ${t('statsCampaignTag')}`),
+    filaStat(indiceCampana + 1, t('statsCampaignTotal'), sumaMejores > 0 ? formatoTiempo(sumaMejores) : '—'),
+    filaStat(indiceCampana + 2, t('statsFieldTime'), s.timeMs > 0 ? formatoTiempo(s.timeMs) : '—'),
   ].join('');
   const peligro = filaHTML({
     accion: 'resetProgress',
-    idx: 12,
+    idx: 7 + DIFICULTADES.length + 3,
     nombre: t('resetProgress'),
     detalle: t('resetProgressTag'),
     derecha: '⌫',
@@ -3415,6 +4725,7 @@ function borrarTodo() {
   guardado.sound = limpio.sound;
   guardado.trama = limpio.trama;
   guardado.dobleClick = limpio.dobleClick;
+  guardado.animacionMod = limpio.animacionMod;
   guardado.custom = limpio.custom;
   guardado.volumen = limpio.volumen;
   aplicarSonido();
@@ -3429,11 +4740,12 @@ function borrarTodo() {
 function mostrarAjustes() {
   const sonido = guardado.sound ? t('soundOn') : t('soundOff');
   const trama = guardado.trama ? t('on') : t('off');
+  const animacionMod = guardado.animacionMod ? t('on') : t('off');
   const doble = guardado.dobleClick ? t('on') : t('off');
   ponerOverlay(`<div class="panel ajustes">
     <div class="niveles-cabeza">
       <div>
-        <p class="kicker">v1</p>
+        <p class="kicker">v2.0</p>
         <h2 class="panel-titulo">${t('settingsTitle')}</h2>
       </div>
       ${botonVolver()}
@@ -3454,14 +4766,15 @@ function mostrarAjustes() {
     <p class="grupo">${t('groupImage')}</p>
     <nav class="filas" aria-label="${t('groupImage')}">
       ${filaHTML({ accion: 'toggleTrama', idx: 2, nombre: t('settingTrama'), detalle: t('settingTramaTag'), derecha: trama })}
+      ${filaHTML({ accion: 'toggleModIntro', idx: 3, nombre: t('settingModifierAnimation'), detalle: t('settingModifierAnimationTag'), derecha: animacionMod })}
     </nav>
     <p class="grupo">${t('groupGame')}</p>
     <nav class="filas" aria-label="${t('groupGame')}">
-      ${filaHTML({ accion: 'toggleDobleClick', idx: 3, nombre: t('settingDouble'), detalle: t('settingDoubleTag'), derecha: doble })}
+      ${filaHTML({ accion: 'toggleDobleClick', idx: 4, nombre: t('settingDouble'), detalle: t('settingDoubleTag'), derecha: doble })}
     </nav>
     <p class="grupo">${t('groupData')}</p>
     <nav class="filas" aria-label="${t('groupData')}">
-      ${filaHTML({ accion: 'resetProgress', idx: 4, nombre: t('resetProgress'), detalle: t('resetProgressTag'), derecha: '⌫', peligro: true })}
+      ${filaHTML({ accion: 'resetProgress', idx: 5, nombre: t('resetProgress'), detalle: t('resetProgressTag'), derecha: '⌫', peligro: true })}
     </nav>
   </div>`);
   pantalla('settings');
@@ -3473,7 +4786,33 @@ function ejecutar(nombre) {
   audio.unlock();
   if (!nombre) return;
   if (nombre.startsWith('play:')) {
-    empezarPartida(nombre.slice(5));
+    mostrarMenuDificultad(nombre.slice(5));
+    return;
+  }
+  if (nombre.startsWith('startSelectedDifficulty:')) {
+    empezarDesdeMenuDificultad(nombre.slice('startSelectedDifficulty:'.length));
+    return;
+  }
+  if (nombre.startsWith('toggleMenuModifier:')) {
+    alternarModificadorMenu(nombre.slice('toggleMenuModifier:'.length));
+    return;
+  }
+  if (nombre.startsWith('togglePreviewModifier:')) {
+    alternarModificadorPreview(nombre.slice('togglePreviewModifier:'.length));
+    return;
+  }
+  if (nombre.startsWith('startModifier:')) {
+    const id = nombre.slice('startModifier:'.length);
+    const spec = MODIFICADORES.find((mod) => mod.id === id);
+    if (!spec || !(guardado.best[spec.desbloqueo] > 0)) {
+      audio.play('locked');
+      return;
+    }
+    iniciarVistaPrevia(id, app.pantalla === 'difficultyMenu' ? 'difficultyMenu' : 'modes', app.dificultadSel);
+    return;
+  }
+  if (nombre.startsWith('customPreset:')) {
+    elegirPlantillaPersonalizada(nombre.slice('customPreset:'.length));
     return;
   }
   if (nombre.startsWith('playCampaign:')) {
@@ -3485,21 +4824,25 @@ function ejecutar(nombre) {
     }
     if (app.pantalla === 'campaign') {
 
-      if (app.mapaSel === i) mostrarHistoria(i);
+      if (app.mapaSel === i) mostrarHistoria(i, true);
       else seleccionarNodoMapa(i);
       return;
     }
-    mostrarHistoria(i);
+    mostrarHistoria(i, true);
     return;
   }
   switch (nombre) {
+    case 'confirmRunPreview': confirmarVistaPrevia(); return;
+    case 'cancelRunPreview': cancelarVistaPrevia(); return;
+    case 'backCustomPreview': app.preRun = null; mostrarPersonalizada(); return;
     case 'play': mostrarDificultades(); return;
+    case 'modifiers': mostrarDificultades(); return;
     case 'campaign': mostrarCampaña(); return;
     case 'lockedNode': audio.play('locked'); return;
     case 'mapDescend': {
       const i = app.mapaSel;
       if (Number.isInteger(i) && i >= 0 && i < guardado.campaign.unlocked && i < NIVELES.length) {
-        mostrarHistoria(i);
+        mostrarHistoria(i, true);
       } else {
         audio.play('locked');
       }
@@ -3508,8 +4851,19 @@ function ejecutar(nombre) {
     case 'descend':
       if (app.historia !== null && app.historia !== undefined) empezarPartida('campaign', app.historia);
       return;
+    case 'storyNext': {
+      const escena = escenaNivel(app.historia, getLanguage());
+      if (!escena || app.historiaDialogo >= escena.dialogo.length - 1) return;
+      app.historiaDialogo += 1;
+      audio.play('dialog');
+      mostrarHistoria(app.historia);
+      return;
+    }
+    case 'storySkip':
+      if (app.historia !== null && app.historia !== undefined) empezarPartida('campaign', app.historia);
+      return;
     case 'nextLevel':
-      if (haySiguienteNivel()) mostrarHistoria(app.nivel + 1);
+      if (haySiguienteNivel()) mostrarHistoria(app.nivel + 1, true);
       return;
     case 'profile': mostrarPerfil(); return;
     case 'settings': mostrarAjustes(); return;
@@ -3534,6 +4888,12 @@ function ejecutar(nombre) {
     case 'toggleTrama':
       guardado.trama = !guardado.trama;
       document.documentElement.classList.toggle('trama', guardado.trama);
+      guardar();
+      mostrarAjustes();
+      audio.play('ui');
+      return;
+    case 'toggleModIntro':
+      guardado.animacionMod = !guardado.animacionMod;
       guardar();
       mostrarAjustes();
       audio.play('ui');
@@ -3569,7 +4929,17 @@ function ajustarPasoFocused(delta) {
   const filas = filasDelOverlay();
   const nodo = filas[focoIndice];
   if (!nodo) return;
-  const campo = nodo.getAttribute('data-campo');
+  if (nodo.matches && nodo.matches('[data-custom-mines]')) {
+    const min = Number(nodo.min) || 1;
+    const max = Number(nodo.max) || 1;
+    const paso = Number(nodo.step) || 1;
+    const valor = Math.max(min, Math.min(max, Number(nodo.value) + delta * paso));
+    nodo.value = String(valor);
+    actualizarDensidadPersonalizada(valor);
+    return;
+  }
+  const campo = nodo.getAttribute('data-campo')
+    || (nodo.closest && nodo.closest('[data-campo]')?.getAttribute('data-campo'));
   if (campo === 'volumen') pasoVolumen(delta * 25);
   else if (campo) pasoPersonalizado(campo, delta);
 }
@@ -3577,7 +4947,16 @@ function ajustarPasoFocused(delta) {
 function volverAtras() {
   switch (app.pantalla) {
     case 'paused': reanudar(); return;
+    case 'runPreview': cancelarVistaPrevia(); return;
     case 'modes': mostrarPortada(); return;
+    case 'difficultyMenu': mostrarDificultades(); return;
+    case 'modifiers': mostrarPortada(); return;
+    case 'modifierIntro':
+      app.modIntroToken += 1;
+      app.modIntroTail = false;
+      audio.pararMusica(0.2);
+      mostrarDificultades();
+      return;
     case 'custom': mostrarDificultades(); return;
     case 'campaign': mostrarPortada(); return;
     case 'story': mostrarCampaña(); return;
@@ -3596,6 +4975,10 @@ function volverAtras() {
 }
 
 function accion(nombre, repetido = false, datos) {
+  if (app.pantalla === 'modifierIntro' && ['back', 'confirm', 'restart'].includes(nombre)) {
+    saltarIntroMod();
+    return;
+  }
   if (nombre === 'mute') {
     guardado.sound = !guardado.sound;
     aplicarSonido();
@@ -3689,7 +5072,7 @@ function accion(nombre, repetido = false, datos) {
     case 'confirm': activarFoco(); return;
     case 'restart':
       if (app.pantalla === 'won' && haySiguienteNivel()) {
-        mostrarHistoria(app.nivel + 1);
+        mostrarHistoria(app.nivel + 1, true);
         return;
       }
 
@@ -3747,8 +5130,19 @@ function pantallaDeRuta() {
   const partes = rutaActual();
   const [primera, segunda] = partes;
   if (!primera) return { tipo: 'home' };
-  if (coincideRuta(primera, 'play')) return { tipo: 'play' };
+  if (coincideRuta(primera, 'play')) {
+    const dificultad = DIFICULTADES.find((item) => item.id === segunda);
+    if (dificultad) return { tipo: 'difficulty-menu', modo: dificultad.id };
+    if (segunda === MOD_HARD || segunda === 'void') return { tipo: 'difficulty-menu', modo: MOD_HARD };
+    return { tipo: 'play' };
+  }
   if (coincideRuta(primera, 'custom')) return { tipo: 'custom' };
+  if (coincideRuta(primera, 'modifiers')) {
+    if (!segunda) return { tipo: 'modifiers' };
+    if (coincideRuta(segunda, 'modifierHard')) return { tipo: 'modifier-hard' };
+    const modifier = MODIFICADORES.find((item) => segunda === item.id.replace('modifier-', ''));
+    return modifier ? { tipo: 'modifier-mode', modo: modifier.id } : { tipo: 'modifiers' };
+  }
   if (coincideRuta(primera, 'campaign')) {
     const nivel = /^(?:nivel|level)-?(\d{1,2})$/.exec(segunda || '');
     return nivel
@@ -3757,7 +5151,8 @@ function pantallaDeRuta() {
   }
   if (coincideRuta(primera, 'settings')) return { tipo: 'settings' };
   if (coincideRuta(primera, 'profile')) return { tipo: 'profile' };
-  for (const modo of ['beginner', 'intermediate', 'expert']) {
+  if (primera === 'void') return { tipo: 'difficulty-menu', modo: MOD_HARD };
+  for (const modo of ['beginner', 'intermediate', 'expert', 'master', 'nightmare']) {
     if (coincideRuta(primera, modo)) return { tipo: 'game', modo };
   }
   return { tipo: 'home' };
@@ -3766,7 +5161,17 @@ function pantallaDeRuta() {
 function rutaDeEstado() {
   const slug = (nombre) => `${BASE_PATH}${routeSlug(nombre)}`;
   if (app.pantalla === 'home') return BASE_PATH;
+  if (app.pantalla === 'runPreview' && app.preRun) {
+    if (esModoModificador(app.preRun.modo)) {
+      const modifierSlug = app.preRun.modo === MOD_HARD ? routeSlug('modifierHard') : app.preRun.modo.replace('modifier-', '');
+      return `${slug('modifiers')}/${modifierSlug}`;
+    }
+    if (app.preRun.modo === 'custom') return slug('play');
+    return `${slug('play')}/${app.preRun.modo}`;
+  }
   if (app.pantalla === 'modes') return slug('play');
+  if (app.pantalla === 'difficultyMenu') return `${slug('play')}/${app.dificultadSel}`;
+  if (app.pantalla === 'modifiers') return slug('modifiers');
   if (app.pantalla === 'custom') return slug('custom');
   if (app.pantalla === 'campaign') return slug('campaign');
   if (app.pantalla === 'story' && app.historia !== null) {
@@ -3774,6 +5179,10 @@ function rutaDeEstado() {
   }
   if (app.pantalla === 'settings') return slug('settings');
   if (app.pantalla === 'profile') return slug('profile');
+  if (esModoModificador(app.modo)) {
+    const modifierSlug = app.modo === MOD_HARD ? routeSlug('modifierHard') : app.modo.replace('modifier-', '');
+    return `${slug('modifiers')}/${modifierSlug}`;
+  }
   if (app.modo === 'campaign' && app.nivel !== null) {
     return `${slug('campaign')}/nivel-${dosDigitos(app.nivel + 1)}`;
   }
@@ -3793,15 +5202,26 @@ function sincronizarRuta(reemplazar = false) {
 
 function mostrarRuta(ruta) {
   if (ruta.tipo === 'play') { mostrarDificultades(); return; }
+  if (ruta.tipo === 'difficulty-menu') { mostrarMenuDificultad(ruta.modo); return; }
+  if (ruta.tipo === 'game-preview') { iniciarVistaPrevia(ruta.modo); return; }
+  if (ruta.tipo === 'modifiers') { mostrarDificultades(); return; }
+  if (ruta.tipo === 'modifier-hard') { abrirHardMod(); return; }
+  if (ruta.tipo === 'modifier-mode') {
+    const spec = MODIFICADORES.find((item) => item.id === ruta.modo);
+    if (!spec || !(guardado.best[spec.desbloqueo] > 0)) { mostrarDificultades(); return; }
+    if (ruta.modo === MOD_HARD) abrirHardMod();
+    else iniciarVistaPrevia(ruta.modo);
+    return;
+  }
   if (ruta.tipo === 'custom') { mostrarPersonalizada(); return; }
   if (ruta.tipo === 'campaign') { mostrarCampaña(); return; }
   if (ruta.tipo === 'settings') { mostrarAjustes(); return; }
   if (ruta.tipo === 'profile') { mostrarPerfil(); return; }
-  if (ruta.tipo === 'game') { empezarPartida(ruta.modo); return; }
+  if (ruta.tipo === 'game') { iniciarVistaPrevia(ruta.modo); return; }
   if (ruta.tipo === 'campaign-level') {
     const i = ruta.nivel;
     if (Number.isInteger(i) && i >= 0 && i < NIVELES.length) {
-      if (i < guardado.campaign.unlocked) { mostrarHistoria(i); return; }
+      if (i < guardado.campaign.unlocked) { mostrarHistoria(i, true); return; }
       mostrarCampaña();
       return;
     }
@@ -3850,7 +5270,14 @@ function bucle(t) {
     renderJuego();
     actualizarMarcador();
   }
-  if (app.pantalla === 'home') {
+  if (app.pantalla === 'modifierIntro') renderIntroMod();
+  if (app.modIntroTail && app.modo === MOD_HARD && app.pantalla === 'playing'
+    && tiempoIntroMod() >= app.modIntroDuration) {
+    app.modIntroTail = false;
+    audio.musica('hardMod', 0, 1.1);
+  }
+  renderFondoHard();
+  if (app.pantalla === 'home' || app.pantalla === 'modes' || app.pantalla === 'difficultyMenu') {
     const demo = app.demo;
     if (demo && document.getElementById('demo')) {
       demo.update(dt);
@@ -3887,8 +5314,11 @@ function aplicarIdiomaBase() {
 const REPINTAR = {
   home: mostrarPortada,
   campaign: mostrarCampaña,
+  modifiers: mostrarDificultades,
+  modifierIntro: () => mostrarIntroMod(false),
   story: () => mostrarHistoria(app.historia === null ? 0 : app.historia),
   modes: mostrarDificultades,
+  runPreview: pintarVistaPrevia,
   custom: () => mostrarPersonalizada(),
   profile: mostrarPerfil,
   settings: mostrarAjustes,
@@ -3921,7 +5351,26 @@ function arrancar() {
   registrarConversorPunto(conversorDePuntos);
   attachInput({ stage: el.stage, actions: (nombre, repetido, datos) => accion(nombre, repetido, datos) });
 
+  el.overlay.addEventListener('pointerover', (evento) => {
+    const tarjeta = evento.target && evento.target.closest ? evento.target.closest('.dificultad-card[data-accion^="play:"]') : null;
+    if (tarjeta && app.pantalla === 'difficultyMenu') seleccionarDemoDificultad(tarjeta.getAttribute('data-accion').slice(5));
+  });
+
+  el.overlay.addEventListener('focusin', (evento) => {
+    const tarjeta = evento.target && evento.target.closest ? evento.target.closest('.dificultad-card[data-accion^="play:"]') : null;
+    if (tarjeta && app.pantalla === 'difficultyMenu') seleccionarDemoDificultad(tarjeta.getAttribute('data-accion').slice(5));
+  });
+
+  el.overlay.addEventListener('input', (evento) => {
+    const campoMinas = evento.target && evento.target.closest ? evento.target.closest('[data-custom-mines]') : null;
+    if (campoMinas) actualizarDensidadPersonalizada(campoMinas.value);
+  });
+
   el.overlay.addEventListener('click', (evento) => {
+    if (app.pantalla === 'modifierIntro') {
+      saltarIntroMod();
+      return;
+    }
     const ajuste = evento.target && evento.target.closest ? evento.target.closest('[data-ajuste]') : null;
     if (ajuste) {
       const [campo, delta] = ajuste.getAttribute('data-ajuste').split(':');
@@ -3967,6 +5416,7 @@ function arrancar() {
   }
 
   const alRedimensionar = () => {
+    actualizarAlineacionOverlay();
     ajustarLienzo();
     ajustarBarrido();
     if (ruidoFx.activo) ajustarRuido();
@@ -4002,6 +5452,11 @@ if (location.hash === '#debug') {
     accion,
     ejecutar,
     empezarPartida,
+    elegirPlantillaPersonalizada,
+    actualizarDensidadPersonalizada,
+    seleccionarDemoDificultad,
+    demoJugarUnPaso,
+    actualizarAlineacionOverlay,
     mostrarPortada,
     mostrarDificultades,
     mostrarCampaña,

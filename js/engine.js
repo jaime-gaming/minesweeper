@@ -1,5 +1,5 @@
 
-import { Tablero } from './board.js?v=8';
+import { Tablero } from './board.js?v=9';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const ACENTO = '#ff2b2b';
@@ -18,6 +18,8 @@ export class Game {
     this.pausado = false;
     this.tiempoMs = 0;
     this.reloj = 0;
+    this.cuentaAtrasMs = Math.max(0, Number(this.cfg.cuentaAtrasMs) || 0);
+    this.tiempoRestanteMs = this.cuentaAtrasMs;
 
     this.cursor = {
       x: Math.floor(this.cfg.columnas / 2),
@@ -95,6 +97,7 @@ export class Game {
     const indice = this.indice(x, y);
     const celda = this.tablero.celdas[indice];
     if (celda.revelada) {
+      if (this.cfg.sinAcordes) return;
       this._aplicarResultado(this.tablero.acorde(indice), 'acorde');
       return;
     }
@@ -102,13 +105,13 @@ export class Game {
   }
 
   acordeEn(x, y) {
-    if (this.pausado || this.terminada) return;
+    if (this.cfg.sinAcordes || this.pausado || this.terminada) return;
     if (!this.dentro(x, y)) return;
     this._aplicarResultado(this.tablero.acorde(this.indice(x, y)), 'acorde');
   }
 
   alternarBanderaEn(x, y) {
-    if (this.pausado || this.terminada) return;
+    if (this.cfg.sinBanderas || this.pausado || this.terminada) return;
     if (!this.dentro(x, y)) return;
     const resultado = this.tablero.alternarBandera(this.indice(x, y));
     if (resultado === 'bandera') this.emit('flag', { on: true });
@@ -130,8 +133,18 @@ export class Game {
   update(dt) {
     const paso = clamp(Number(dt) || 0, 0, 100);
     this.reloj += paso;
-    if (this.estado === 'jugando' && !this.pausado) this.tiempoMs += paso;
-    else if (this.estado === 'antes' && !this.pausado && this.tablero.sembradas) this.tiempoMs += paso;
+    if (this.estado === 'jugando' && !this.pausado) {
+      this.tiempoMs += paso;
+      if (this.cuentaAtrasMs > 0) {
+        this.tiempoRestanteMs = Math.max(0, this.tiempoRestanteMs - paso);
+        if (this.tiempoRestanteMs <= 0) {
+          this.estado = 'perdido';
+          this.explosionT = -1;
+          this.tablero.revelarTodo();
+          this.emit('timeout', { tiempoMs: this.tiempoMs });
+        }
+      }
+    } else if (this.estado === 'antes' && !this.pausado && this.tablero.sembradas) this.tiempoMs += paso;
     this.shake = Math.max(0, this.shake - paso * 0.05);
     if (this.flashes.length) {
       const limite = this.reloj - 450;
