@@ -46,21 +46,4 @@ La Treinta es una campaña de 30 niveles en cuatro actos. Se desbloquean en orde
 | bandera | F | clic derecho / mantener / B |
 | acorde | X | clic central / tocar número servido / X |
 | reiniciar | R | — / Y |
-| pausa | P o Escape | Start |
-
-## desarrollo
-
-```sh
-node tools/build.mjs
-node tools/check.mjs
-node tools/smoke.mjs
-node serve.mjs 8123
-```
-
-Para una vista local con todos los desbloqueos de prueba activados (solo al usar este servidor):
-
-```sh
-MINESWEEPER_PREVIEW_COMPLETA=1 node serve.mjs 8123
-```
-
-`minesweeper.js` se genera desde `js/`; no editarlo a mano.
+| pausa | P o Esc | Start |
