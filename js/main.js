@@ -3,6 +3,7 @@ import {
   DIFICULTADES,
   DIFICULTAD_POR_DEFECTO,
   normalizarPersonalizada,
+  LIMITES_PERSONALIZADA,
   dificultadPorId,
   esDificultadFija,
   limitesMinas,
@@ -20,7 +21,7 @@ function avisar(mensaje) {
 
 function comprobarPiezas() {
   const faltan = [];
-  if (!Array.isArray(DIFICULTADES) || DIFICULTADES.length < 6) faltan.push('dificultades');
+  if (!Array.isArray(DIFICULTADES) || DIFICULTADES.length < 5) faltan.push('dificultades');
   if (typeof Game !== 'function') faltan.push('motor');
   if (typeof attachInput !== 'function') faltan.push('controles');
   if (faltan.length) {
@@ -53,7 +54,7 @@ const MODIFICADORES = [
   { id: MOD_COUNTDOWN, nombre: 'countdownModName', regla: 'countdownRule', desbloqueo: 'nightmare', tablero: { filas: 16, columnas: 30, minas: 99 }, reglas: { cuentaAtrasMs: MOD_CUENTA_ATRAS_MS }, color: '#4ecbd2' },
   { id: MOD_DENSE, nombre: 'denseModName', regla: 'denseRule', desbloqueo: 'expert', tablero: { filas: 16, columnas: 16, minas: 80 }, densidad: 0.3125, reglas: { sinAcordes: true }, color: '#ff8a4c' },
   { id: MOD_IRON, nombre: 'ironModName', regla: 'ironRule', desbloqueo: 'nightmare', tablero: { filas: 16, columnas: 30, minas: 99 }, reglas: { sinProteccion: true, sinBanderas: true }, color: '#d2d2d2' },
-  { id: MOD_OVERLOAD, nombre: 'overloadModName', regla: 'overloadRule', desbloqueo: 'void', tablero: { filas: 20, columnas: 30, minas: 150 }, reglas: { cuentaAtrasMs: 5 * 60 * 1000, sinAcordes: true }, color: '#cc76ff' },
+  { id: MOD_OVERLOAD, nombre: 'overloadModName', regla: 'overloadRule', desbloqueo: MOD_HARD, tablero: { filas: 20, columnas: 30, minas: 150 }, reglas: { cuentaAtrasMs: 5 * 60 * 1000, sinAcordes: true }, color: '#cc76ff' },
   { id: MOD_HARD, nombre: 'hardModName', regla: 'hardModTag', desbloqueo: 'nightmare', tablero: { filas: 16, columnas: 16, minas: 80 }, reglas: { sinProteccion: true, sinAcordes: true, sinBanderas: true, cuentaAtrasMs: 5 * 60 * 1000 }, color: '#ff454d' },
 ];
 const MODS_HARD_ACTIVOS = MODIFICADORES.filter((mod) => mod.id !== MOD_HARD).map((mod) => mod.id);
@@ -64,7 +65,7 @@ function esModoModificador(modo) {
 
 function nuevoRegistro() {
   return {
-    best: DIFICULTADES.reduce((mejores, dificultad) => ({ ...mejores, [dificultad.id]: 0 }), {}),
+    best: { ...DIFICULTADES.reduce((mejores, dificultad) => ({ ...mejores, [dificultad.id]: 0 }), {}), [MOD_HARD]: 0 },
     stats: { games: 0, wins: 0, streak: 0, bestStreak: 0, timeMs: 0 },
     sound: true,
     trama: true,
@@ -89,6 +90,12 @@ function leerGuardado() {
   for (const clave of Object.keys(datos.best)) {
     const valor = Number(bruto.best && bruto.best[clave]);
     datos.best[clave] = Number.isFinite(valor) && valor > 0 ? Math.floor(valor) : 0;
+  }
+  if (!datos.best[MOD_HARD]) {
+    const recordVoidAnterior = Number(bruto.best && bruto.best.void);
+    if (Number.isFinite(recordVoidAnterior) && recordVoidAnterior > 0) {
+      datos.best[MOD_HARD] = Math.floor(recordVoidAnterior);
+    }
   }
   const st = bruto.stats || {};
   for (const campo of ['games', 'wins', 'streak', 'bestStreak', 'timeMs']) {
@@ -146,6 +153,8 @@ const app = {
   record: false,
   flagMode: false,
   demo: null,
+  demoModo: 'campaign',
+  modificadoresMenu: [],
   demoAcum: 0,
   mapaSel: null,
   resetDesde: 'profile',
@@ -222,7 +231,7 @@ function formatoTiempo(ms) {
 function nombreDificultad(id) {
   if (esModoModificador(id)) return t(modifierNameKey(id));
   const etiquetas = {
-    beginner: 'Beginner', intermediate: 'Intermediate', expert: 'Expert', master: 'Master', nightmare: 'Nightmare', void: 'Void',
+    beginner: 'Beginner', intermediate: 'Intermediate', expert: 'Expert', master: 'Master', nightmare: 'Nightmare',
   };
   if (etiquetas[id]) return t(`diff${etiquetas[id]}`);
   return t('diffCustom');
@@ -294,8 +303,14 @@ function esTactil() {
   return window.matchMedia('(pointer: coarse)').matches;
 }
 
-const FOCO_SEL = '.row:not(.stat), .acciones button, .historia-acciones button, .dificultad-card, .modificador-card:not(:disabled), .run-preview-head button, .run-preview-toggle:not(:disabled), .custom-preset, .custom-density input, .mapa-nodo, .hub-volver';
+const FOCO_SEL = '.row:not(.stat), .acciones button, .historia-acciones button, .dificultad-card, .dificultad-detalle-info button, .modificador-card:not(:disabled), .run-preview-head button, .run-preview-toggle:not(:disabled), .custom-preset, .paso-control:not(:disabled), .custom-density input, .mapa-nodo, .hub-volver';
 let focoIndice = -1;
+
+function actualizarAlineacionOverlay() {
+  const tieneDesplazamiento = el.overlay.classList.contains('abierto')
+    && el.overlay.scrollHeight > el.overlay.clientHeight + 1;
+  el.overlay.classList.toggle('scrollable', tieneDesplazamiento);
+}
 
 function ponerOverlay(html, variante) {
   const esBarra = Boolean(html) && (variante === 'muerte' || variante === 'victoria');
@@ -307,7 +322,7 @@ function ponerOverlay(html, variante) {
   el.overlay.classList.toggle('muerte', Boolean(html) && variante === 'muerte');
   el.overlay.classList.toggle('victoria', Boolean(html) && variante === 'victoria');
   if (!html) {
-    el.overlay.classList.remove('abierto');
+    el.overlay.classList.remove('abierto', 'scrollable');
     el.overlay.innerHTML = '';
     focoIndice = -1;
     return;
@@ -315,17 +330,19 @@ function ponerOverlay(html, variante) {
   el.overlay.innerHTML = html;
   el.overlay.classList.add('abierto');
   el.overlay.scrollTop = 0;
+  actualizarAlineacionOverlay();
 }
 
 function filasDelOverlay() {
   return Array.from(el.overlay.querySelectorAll(FOCO_SEL));
 }
 
-function pintarFoco() {
+function pintarFoco(ajustarScroll = true) {
   const filas = filasDelOverlay();
   filas.forEach((nodo, i) => nodo.classList.toggle('sel', i === focoIndice));
   const sel = filas[focoIndice];
-  if (sel && typeof sel.scrollIntoView === 'function') {
+  actualizarDemoDesdeFoco(sel);
+  if (ajustarScroll && sel && typeof sel.scrollIntoView === 'function') {
     sel.scrollIntoView({ block: 'nearest' });
   }
 }
@@ -340,7 +357,7 @@ function moverFoco(paso) {
 
 function enfocarPrimero() {
   focoIndice = 0;
-  pintarFoco();
+  pintarFoco(false);
 }
 
 function activarFoco() {
@@ -700,11 +717,13 @@ function actualizarMarcador() {
     bestTxt = bestNivel > 0 ? `${t('record')} ${formatoTiempo(bestNivel)}` : t('noRecord');
   } else {
     meta = nombreDificultad(app.modo);
-    const modificado = j.cfg.modificadoresActivos && j.cfg.modificadoresActivos.length > 0;
-    const bestMs = esDificultadFija(app.modo) && !modificado ? guardado.best[app.modo] : 0;
+    const esHard = app.modo === MOD_HARD;
+    const modificado = !esHard && j.cfg.modificadoresActivos && j.cfg.modificadoresActivos.length > 0;
+    const conRecord = esDificultadFija(app.modo) || esHard;
+    const bestMs = conRecord && !modificado ? guardado.best[app.modo] : 0;
     bestTxt = modificado
       ? t('modifiedRunTag')
-      : esDificultadFija(app.modo)
+      : conRecord
         ? (bestMs > 0 ? `${t('record')} ${formatoTiempo(bestMs)}` : t('noRecord'))
         : t('diffCustom');
   }
@@ -760,13 +779,31 @@ function nivelDemo() {
   return campañaSiguiente();
 }
 
-function crearDemo() {
+function configDeDemo(modo) {
+  return modo === 'campaign' ? configNivel(nivelDemo()) : configDeModo(modo);
+}
+
+function crearDemo(modo = 'campaign') {
   el.demoCtx = null;
-  const cfg = configNivel(nivelDemo());
+  const cfg = configDeDemo(modo);
+  if (!cfg) return;
+  app.demoModo = modo;
   app.demo = new Game(cfg, () => {});
   app.demoAcum = 0;
   ajustarLienzoDemo();
   pintarTituloDemo();
+  renderDemo();
+}
+
+function seleccionarDemoDificultad(modo) {
+  if (app.pantalla !== 'difficultyMenu' || !modo || !configDeModo(modo)) return;
+  if (app.demoModo !== modo) crearDemo(modo);
+}
+
+function actualizarDemoDesdeFoco(nodo) {
+  if (!nodo || app.pantalla !== 'difficultyMenu') return;
+  const accion = nodo.getAttribute && nodo.getAttribute('data-accion');
+  if (accion && accion.startsWith('play:')) seleccionarDemoDificultad(accion.slice(5));
 }
 
 function ajustarLienzoDemo() {
@@ -774,7 +811,7 @@ function ajustarLienzoDemo() {
   const j = app.demo;
   if (!lienzo || !j) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const cell = Math.max(4, Math.floor(232 / j.columnas));
+  const cell = Math.max(4, Math.floor(252 / Math.max(j.columnas, j.filas)));
   vistaDemo.cell = cell;
   vistaDemo.width = cell * j.columnas;
   vistaDemo.height = cell * j.filas;
@@ -791,9 +828,19 @@ function pintarTituloDemo() {
   const titulo = document.getElementById('demo-titulo');
   const nota = document.getElementById('demo-nota');
   if (!titulo || !nota) return;
-  const i = nivelDemo();
   titulo.textContent = t('preview');
-  nota.textContent = t('previewNote', { n: dosDigitos(i + 1), name: nombreNivel(i) });
+  if (app.demoModo === 'campaign') {
+    const i = nivelDemo();
+    nota.textContent = t('previewNote', { n: dosDigitos(i + 1), name: nombreNivel(i) });
+    return;
+  }
+  const cfg = configDeDemo(app.demoModo);
+  nota.textContent = t('modePreviewNote', {
+    name: nombreDificultad(app.demoModo),
+    columns: cfg.columnas,
+    rows: cfg.filas,
+    mines: cfg.minas,
+  });
 }
 
 function demoElegirJugada(j) {
@@ -851,13 +898,14 @@ function demoElegirJugada(j) {
 }
 
 function demoJugarUnPaso(j) {
+  const modo = app.demoModo;
   if (j.terminada) {
-    crearDemo();
+    crearDemo(modo);
     return;
   }
   const jugada = demoElegirJugada(j);
   if (!jugada) {
-    crearDemo();
+    crearDemo(modo);
     return;
   }
   if (jugada.bandera) j.alternarBanderaEn(jugada.x, jugada.y);
@@ -1236,6 +1284,7 @@ function mostrarCampaña() {
   if (nodo && typeof nodo.scrollIntoView === 'function') {
     nodo.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
+  el.overlay.scrollTop = 0;
 }
 
 function arteHistoria(tipo) {
@@ -1311,7 +1360,6 @@ function tonoDificultad(id) {
     expert: '#e4c263',
     master: '#e99861',
     nightmare: '#e36d78',
-    void: '#ff3e59',
   })[id] || '#aaa';
 }
 
@@ -1325,13 +1373,15 @@ function tarjetaDificultadHTML(dificultad, indice, personalizada = false) {
     ? t('customTagCard', { rows: filas, columns: columnas, mines: minas })
     : `${columnas} × ${filas} · ${minas} ${unitMinas(minas)}`;
   const accion = personalizada ? 'playCustom' : `play:${dificultad.id}`;
+  const hard = dificultad.id === MOD_HARD;
+  const bloqueado = hard && !(guardado.best.nightmare > 0);
   const bestText = mejor > 0 ? formatoTiempo(mejor) : t('noRecord');
   const numero = dosDigitos(indice + 1);
-  const tono = personalizada ? '#aaa' : tonoDificultad(dificultad.id);
-  return `<button type="button" class="dificultad-card${personalizada ? ' dificultad-custom' : ''}" data-accion="${accion}" style="--tono:${tono};--retraso:${indice * 35}ms" aria-label="${numero} · ${nombre} · ${etiqueta} · ${t('record')} ${bestText}">
+  const tono = personalizada ? '#aaa' : dificultad.id === MOD_HARD ? '#ff454d' : tonoDificultad(dificultad.id);
+  return `<button type="button" class="dificultad-card${personalizada ? ' dificultad-custom' : ''}${hard ? ' dificultad-hard' : ''}${bloqueado ? ' bloqueado' : ''}" data-accion="${bloqueado ? '' : accion}"${bloqueado ? ' disabled aria-disabled="true"' : ''} style="--tono:${tono};--retraso:${indice * 35}ms" aria-label="${numero} · ${nombre} · ${etiqueta} · ${hard && bloqueado ? t('modifierUnlock', { difficulty: nombreDificultad('nightmare') }) : `${t('record')} ${bestText}`}">
     <span class="dificultad-numero">${numero}</span>
     <h3>${nombre}</h3>
-    <p class="dificultad-detalle">${etiqueta}</p>
+    <p class="dificultad-detalle">${hard && bloqueado ? `🔒 ${t('modifierUnlock', { difficulty: nombreDificultad('nightmare') })}` : etiqueta}</p>
     <div class="dificultad-record"><span>${t('record')}</span><b>${bestText}</b></div>
   </button>`;
 }
@@ -1340,20 +1390,21 @@ function reglaModificador(id) {
   return MODIFICADORES.find((mod) => mod.id === id)?.regla || 'modifierModeTag';
 }
 
-function tarjetaModificadorHTML(modificador, indice) {
+function tarjetaModificadorHTML(modificador, indice, seleccionado = false) {
   const abierto = (guardado.best[modificador.desbloqueo] || 0) > 0;
-  const numero = dosDigitos(DIFICULTADES.length + indice + 1);
+  const numero = dosDigitos(indice + 1);
   const nombre = t(modifierNameKey(modificador.id));
   const lockText = t('modifierUnlock', { difficulty: nombreDificultad(modificador.desbloqueo) });
   const detalle = `${modificador.tablero.columnas} × ${modificador.tablero.filas} · ${modificador.tablero.minas} ${unitMinas(modificador.tablero.minas)}`;
-  const className = `modificador-card modificador-${modificador.id.replace('modifier-', '')}${abierto ? ' disponible' : ' bloqueado'}`;
-  const action = abierto ? `startModifier:${modificador.id}` : '';
+  const className = `modificador-card modificador-${modificador.id.replace('modifier-', '')}${abierto ? ' disponible' : ' bloqueado'}${seleccionado ? ' seleccionado' : ''}`;
+  const action = abierto ? `toggleMenuModifier:${modificador.id}` : '';
   const disabled = abierto ? '' : ' disabled aria-disabled="true"';
-  return `<button type="button" class="${className}"${action ? ` data-accion="${action}"` : ''}${disabled} style="--tono:${modificador.color};--retraso:${(DIFICULTADES.length + indice) * 35}ms" aria-label="${nombre} · ${detalle} · ${abierto ? t(reglaModificador(modificador.id)) : lockText}">
+  return `<button type="button" class="${className}"${action ? ` data-accion="${action}"` : ''}${disabled} aria-pressed="${seleccionado}" style="--tono:${modificador.color};--retraso:${(DIFICULTADES.length + indice) * 35}ms" aria-label="${nombre} · ${detalle} · ${abierto ? t(reglaModificador(modificador.id)) : lockText}">
     <span class="modificador-numero">${numero}</span>
     <h3>${nombre}</h3>
     <p class="modificador-estado">${abierto ? t(reglaModificador(modificador.id)) : lockText}</p>
     <span class="modificador-tablero">${detalle}</span>
+    ${abierto ? `<span class="modificador-seleccion">${seleccionado ? '✓' : '+'}</span>` : ''}
   </button>`;
 }
 
@@ -1364,30 +1415,127 @@ function modifierNameKey(id) {
 function mostrarDificultades() {
   app.juego = null;
   const tarjetas = DIFICULTADES.map((d, i) => tarjetaDificultadHTML(d, i)).join('');
-  const custom = tarjetaDificultadHTML(guardado.custom, DIFICULTADES.length, true);
-  const mods = MODIFICADORES.map((m, i) => tarjetaModificadorHTML(m, i)).join('');
+  const hardSpec = MODIFICADORES.find((mod) => mod.id === MOD_HARD);
+  const hardCard = tarjetaDificultadHTML({ id: MOD_HARD, ...hardSpec.tablero }, DIFICULTADES.length);
+  const custom = tarjetaDificultadHTML(guardado.custom, DIFICULTADES.length + 1, true);
   ponerOverlay(`<div class="panel dificultad-panel">
     <div class="niveles-cabeza">
       <div><p class="kicker">${t('play')}</p><h2 class="campana-titulo">${t('difficulty')}</h2></div>
       ${botonVolver()}
     </div>
     <p class="grupo">${t('classicModes')}</p>
-    <div class="dificultad-grid" aria-label="${t('difficulty')}">${tarjetas}${custom}</div>
-    <p class="grupo modificadores-kicker">${t('modifiers')}</p>
-    <div class="modificador-grid" aria-label="${t('modifiers')}">${mods}</div>
+    <div class="dificultad-grid" aria-label="${t('difficulty')}">${tarjetas}${hardCard}${custom}</div>
   </div>`);
   pantalla('modes');
   hudMenu(t('difficulty'));
   enfocarPrimero();
 }
 
-function iniciarVistaPrevia(modo, volver = 'modes') {
+function mostrarMenuDificultad(modo, focoAccion = null, preservarScroll = false) {
+  if (!esDificultadFija(modo) && modo !== MOD_HARD) return;
+  const cfg = configDeModo(modo);
+  if (!cfg) return;
+  if (modo === MOD_HARD && !(guardado.best.nightmare > 0)) {
+    audio.play('locked');
+    mostrarDificultades();
+    return;
+  }
+  if (app.dificultadSel !== modo) app.modificadoresMenu = [];
+  app.juego = null;
+  app.dificultadSel = modo;
+  const scrollPrevio = preservarScroll ? el.overlay.scrollTop : 0;
+  const esHard = modo === MOD_HARD;
+  const nombre = nombreDificultad(modo);
+  const hardSpec = MODIFICADORES.find((mod) => mod.id === MOD_HARD);
+  const modificadores = MODIFICADORES.filter((mod) => mod.id !== MOD_HARD)
+    .map((mod, indice) => tarjetaModificadorHTML(mod, indice, app.modificadoresMenu.includes(mod.id))).join('');
+  ponerOverlay(`<div class="panel dificultad-detalle-panel">
+    <div class="niveles-cabeza">
+      <div><p class="kicker">${t('difficulty')}</p><h2 class="campana-titulo">${nombre}</h2></div>
+      ${botonVolver()}
+    </div>
+    <div class="play-overview dificultad-detalle-overview">
+      <aside class="play-preview" aria-label="${t('modePreviewTitle')}">
+        <div class="play-preview-heading"><p class="kicker" id="demo-titulo">${t('preview')}</p><span class="play-preview-live"><i></i>${t('previewLive')}</span></div>
+        <canvas id="demo" aria-label="${t('modePreviewTitle')}"></canvas>
+        <p class="nota" id="demo-nota"></p>
+      </aside>
+      <section class="dificultad-detalle-info" style="--tono:${esHard ? hardSpec.color : tonoDificultad(modo)}">
+        <p class="dificultad-detalle">${cfg.columnas} × ${cfg.filas} · ${cfg.minas} ${unitMinas(cfg.minas)}</p>
+        ${esHard ? `<p class="run-preview-note destacado">${t('hardModNote')}</p>` : ''}
+        <button class="principal" type="button" data-accion="startSelectedDifficulty:${modo}"><span>${t('start')}</span><kbd>↵</kbd></button>
+      </section>
+    </div>
+    <p class="grupo">${t('modifiers')}</p>
+    ${esHard
+      ? `<p class="modificadores-ayuda">${t('previewAllRules')}</p><div class="run-preview-mix">${MODIFICADORES.filter((mod) => mod.id !== MOD_HARD).map((mod) => modificadorPreviewHTML(mod, MODS_HARD_ACTIVOS, true, modo)).join('')}</div>`
+      : `<p class="modificadores-ayuda">${t('modifierChooseBeforeStart')}</p><div class="modificador-grid" aria-label="${t('modifiers')}">${modificadores}</div>`}
+  </div>`);
+  pantalla('difficultyMenu');
+  hudMenu(nombre);
+  if (preservarScroll) el.overlay.scrollTop = scrollPrevio;
+  if (app.demoModo !== modo || !app.demo) crearDemo(modo);
+  else {
+    el.demoCtx = null;
+    ajustarLienzoDemo();
+    pintarTituloDemo();
+    renderDemo();
+  }
+  const filas = filasDelOverlay();
+  focoIndice = focoAccion ? filas.findIndex((fila) => fila.getAttribute('data-accion') === focoAccion) : 0;
+  if (focoIndice < 0) focoIndice = 0;
+  pintarFoco(false);
+}
+
+function alternarModificadorMenu(id) {
+  if (app.pantalla !== 'difficultyMenu' || app.dificultadSel === MOD_HARD) return;
+  const spec = MODIFICADORES.find((mod) => mod.id === id && mod.id !== MOD_HARD);
+  if (!spec || !(guardado.best[spec.desbloqueo] > 0)) {
+    audio.play('locked');
+    return;
+  }
+  const activos = new Set(app.modificadoresMenu);
+  if (activos.has(id)) activos.delete(id);
+  else activos.add(id);
+  app.modificadoresMenu = MODIFICADORES.filter((mod) => activos.has(mod.id)).map((mod) => mod.id);
+  audio.play('ui');
+  const boton = el.overlay.querySelector(`[data-accion="toggleMenuModifier:${id}"]`);
+  const contenedor = boton && boton.closest ? boton.closest('.modificador-grid') : null;
+  if (contenedor && boton.classList && typeof boton.setAttribute === 'function') {
+    const seleccionado = activos.has(id);
+    boton.classList.toggle('seleccionado', seleccionado);
+    boton.setAttribute('aria-pressed', String(seleccionado));
+    const marca = boton.querySelector('.modificador-seleccion');
+    if (marca) marca.textContent = seleccionado ? '✓' : '+';
+    return;
+  }
+  mostrarMenuDificultad(app.dificultadSel, `toggleMenuModifier:${id}`, true);
+}
+
+function empezarDesdeMenuDificultad(modo) {
+  if (modo !== app.dificultadSel) return;
+  if (modo === MOD_HARD) {
+    app.modo = MOD_HARD;
+    app.nivel = null;
+    app.modificadoresActivos = MODS_HARD_ACTIVOS.slice();
+    audio.precargarModificadores();
+    if (guardado.animacionMod && !sinMovimiento()) mostrarIntroMod();
+    else {
+      audio.pararMusica(0.2);
+      iniciarHardMod(false);
+    }
+    return;
+  }
+  empezarPartida(modo, null, app.modificadoresMenu);
+}
+
+function iniciarVistaPrevia(modo, volver = 'modes', regresarModo = null) {
   if (!configDeModo(modo)) return;
   const spec = MODIFICADORES.find((mod) => mod.id === modo);
   const activos = modo === MOD_HARD
     ? MODS_HARD_ACTIVOS.slice()
     : spec ? [modo] : [];
-  app.preRun = { modo, volver, modificadores: activos };
+  app.preRun = { modo, volver, regresarModo, modificadores: activos };
   pintarVistaPrevia();
 }
 
@@ -1505,8 +1653,11 @@ function alternarModificadorPreview(id) {
 
 function cancelarVistaPrevia() {
   const volver = app.preRun && app.preRun.volver;
+  const modo = app.preRun && app.preRun.modo;
+  const regresarModo = app.preRun && app.preRun.regresarModo;
   app.preRun = null;
   if (volver === 'custom') mostrarPersonalizada();
+  else if (volver === 'difficultyMenu') mostrarMenuDificultad(regresarModo || modo);
   else mostrarDificultades();
 }
 
@@ -1766,14 +1917,29 @@ function renderFondoHard() {
   }
 }
 
-function filaPasoHTML({ idx, nombre, campo, delta, valor }) {
+function iconoBloqueadoHTML() {
+  return '<svg class="custom-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>';
+}
+
+function botonPasoHTML(campo, delta, nombre, bloqueado, titulo) {
+  const direccion = delta < 0 ? 'minus' : 'plus';
+  const simbolo = bloqueado ? iconoBloqueadoHTML() : delta < 0 ? '−' : '+';
+  const etiqueta = bloqueado
+    ? t(titulo)
+    : t(direccion === 'minus' ? 'customDecrease' : 'customIncrease', { field: nombre });
+  return `<button class="paso-control${bloqueado ? ' bloqueado' : ''}" type="button" data-paso="${campo}:${delta}" aria-label="${etiqueta}" title="${etiqueta}"${bloqueado ? ' disabled aria-disabled="true"' : ''}>${simbolo}</button>`;
+}
+
+function filaPasoHTML({ idx, nombre, campo, valor, min, max }) {
+  const inferior = valor <= min;
+  const superior = valor >= max;
   return `<div class="row paso-row" data-campo="${campo}" role="group" aria-label="${nombre}">
     <span class="row-idx">${dosDigitos(idx + 1)}</span>
     <span class="row-name">${nombre}</span>
     <span class="paso">
-      <button type="button" data-paso="${campo}:-1" aria-label="− ${nombre}">−</button>
+      ${botonPasoHTML(campo, -1, nombre, inferior, 'customMinReached')}
       <b>${valor}</b>
-      <button type="button" data-paso="${campo}:1" aria-label="+ ${nombre}">+</button>
+      ${botonPasoHTML(campo, 1, nombre, superior, 'customMaxReached')}
     </span>
   </div>`;
 }
@@ -1822,9 +1988,10 @@ function mostrarPersonalizada(foco = 0) {
   const { max } = limitesMinas(c.filas, c.columnas);
   const pct = densidadCustom();
   const salidaMinas = t('customMineOutput', { mines: c.minas, pct });
+  const minasMin = LIMITES_PERSONALIZADA.minasMin;
   const filas = [
-    filaPasoHTML({ idx: 0, nombre: t('customRows'), campo: 'filas', valor: c.filas }),
-    filaPasoHTML({ idx: 1, nombre: t('customColumns'), campo: 'columnas', valor: c.columnas }),
+    filaPasoHTML({ idx: 0, nombre: t('customRows'), campo: 'filas', valor: c.filas, min: LIMITES_PERSONALIZADA.filasMin, max: LIMITES_PERSONALIZADA.filasMax }),
+    filaPasoHTML({ idx: 1, nombre: t('customColumns'), campo: 'columnas', valor: c.columnas, min: LIMITES_PERSONALIZADA.columnasMin, max: LIMITES_PERSONALIZADA.columnasMax }),
     filaHTML({
       accion: 'customStart',
       idx: 2,
@@ -1843,11 +2010,16 @@ function mostrarPersonalizada(foco = 0) {
       <section class="custom-controls">
         <p class="grupo">${t('customShape')}</p>
         <div class="filas">${filas.slice(0, 2).join('')}</div>
-        <label class="custom-density">
-          <span class="custom-density-head"><b>${t('customMines')}</b><output class="custom-mines-output">${salidaMinas}</output></span>
-          <input type="range" min="1" max="${max}" value="${c.minas}" aria-label="${t('customMines')}" aria-valuetext="${salidaMinas}" data-custom-mines>
-          <span class="custom-density-range"><small>1</small><small>${max}</small></span>
-        </label>
+        <div class="custom-density">
+          <label class="custom-density-head" for="custom-mines-range"><b>${t('customMines')}</b></label>
+          <span class="custom-mines-stepper" data-campo="minas" role="group" aria-label="${t('customMines')}">
+            ${botonPasoHTML('minas', -1, t('customMines'), c.minas <= minasMin, 'customMinReached')}
+            <output class="custom-mines-output">${salidaMinas}</output>
+            ${botonPasoHTML('minas', 1, t('customMines'), c.minas >= max, 'customMaxReached')}
+          </span>
+          <input id="custom-mines-range" type="range" min="${minasMin}" max="${max}" value="${c.minas}" aria-valuetext="${salidaMinas}" data-custom-mines>
+          <span class="custom-density-range"><small>${minasMin}</small><small>${max}</small></span>
+        </div>
         <div class="filas custom-start">${filas[2]}</div>
       </section>
       <aside class="custom-preview">
@@ -1874,10 +2046,24 @@ function elegirPlantillaPersonalizada(id) {
   mostrarPersonalizada(0);
 }
 
+function sincronizarBotonPaso(campo, delta, bloqueado, etiqueta) {
+  const selector = `[data-paso="${campo}:${delta}"]`;
+  const boton = el.overlay.querySelector(selector);
+  if (!boton) return;
+  const nombre = delta < 0 ? t('customDecrease', { field: etiqueta }) : t('customIncrease', { field: etiqueta });
+  const texto = bloqueado ? t(delta < 0 ? 'customMinReached' : 'customMaxReached') : nombre;
+  boton.disabled = bloqueado;
+  boton.classList.toggle('bloqueado', bloqueado);
+  boton.setAttribute('aria-disabled', String(bloqueado));
+  boton.setAttribute('aria-label', texto);
+  boton.setAttribute('title', texto);
+  boton.innerHTML = bloqueado ? iconoBloqueadoHTML() : delta < 0 ? '−' : '+';
+}
+
 function actualizarDensidadPersonalizada(valor) {
   const c = { ...guardado.custom, minas: Number(valor) };
-  const { max } = limitesMinas(c.filas, c.columnas);
-  c.minas = Math.max(1, Math.min(max, Math.floor(c.minas) || 1));
+  const { min, max } = limitesMinas(c.filas, c.columnas);
+  c.minas = Math.max(min, Math.min(max, Math.floor(c.minas) || min));
   guardado.custom = c;
   guardar();
   const pct = densidadCustom();
@@ -1893,18 +2079,31 @@ function actualizarDensidadPersonalizada(valor) {
   el.overlay.querySelectorAll('.custom-preview-cell[data-score]').forEach((celda) => {
     celda.classList.toggle('mina', Number(celda.getAttribute('data-score')) < c.minas / (c.filas * c.columnas));
   });
+  el.overlay.querySelectorAll('.custom-preset[data-accion]').forEach((boton) => {
+    const id = boton.getAttribute('data-accion').slice('customPreset:'.length);
+    const activa = plantillaSeleccionada(id, c);
+    boton.classList.toggle('activa', Boolean(activa));
+    boton.setAttribute('aria-pressed', String(Boolean(activa)));
+  });
+  sincronizarBotonPaso('minas', -1, c.minas <= min, t('customMines'));
+  sincronizarBotonPaso('minas', 1, c.minas >= max, t('customMines'));
   const inicio = el.overlay.querySelector('[data-accion="customStart"] .row-name small');
   if (inicio) inicio.textContent = salida;
 }
 
 function pasoPersonalizado(campo, delta) {
   const c = { ...guardado.custom };
-  const limites = { filas: [5, 24], columnas: [5, 30], minas: [1, Math.floor(c.filas * c.columnas * 0.85)] };
-  c[campo] = (Number(c[campo]) || 0) + delta;
-  c.filas = Math.min(limites.filas[1], Math.max(limites.filas[0], c.filas));
-  c.columnas = Math.min(limites.columnas[1], Math.max(limites.columnas[0], c.columnas));
-  const minasMax = Math.max(1, Math.floor(c.filas * c.columnas * 0.85));
-  c.minas = Math.min(minasMax, Math.max(1, c.minas));
+  const limites = {
+    filas: [LIMITES_PERSONALIZADA.filasMin, LIMITES_PERSONALIZADA.filasMax],
+    columnas: [LIMITES_PERSONALIZADA.columnasMin, LIMITES_PERSONALIZADA.columnasMax],
+    minas: [LIMITES_PERSONALIZADA.minasMin, limitesMinas(c.filas, c.columnas).max],
+  };
+  if (!limites[campo]) return;
+  const antes = c[campo];
+  c[campo] = Math.max(limites[campo][0], Math.min(limites[campo][1], antes + delta));
+  if (c[campo] === antes) return;
+  const maxMinas = limitesMinas(c.filas, c.columnas).max;
+  c.minas = Math.max(LIMITES_PERSONALIZADA.minasMin, Math.min(maxMinas, c.minas));
   guardado.custom = c;
   guardar();
   audio.play('ui');
@@ -2022,7 +2221,7 @@ function contabilizarFin(gano) {
 
     const siguiente = Math.min(NIVELES.length, app.nivel + 2);
     if (guardado.campaign.unlocked < siguiente) guardado.campaign.unlocked = siguiente;
-  } else if (gano && esDificultadFija(app.modo) && app.modificadoresActivos.length === 0) {
+  } else if (gano && (app.modo === MOD_HARD || (esDificultadFija(app.modo) && app.modificadoresActivos.length === 0))) {
     const prev = guardado.best[app.modo];
     if (prev === 0 || app.juego.tiempoMs < prev) {
       guardado.best[app.modo] = Math.max(1, Math.floor(app.juego.tiempoMs));
@@ -2111,7 +2310,7 @@ function mostrarFinGanada() {
   if (!j) return;
   audio.musica(esModoModificador(app.modo) ? 'winMod' : 'win', 0, 1.1);
   const enCampaña = app.modo === 'campaign';
-  const fija = esDificultadFija(app.modo) && !(j.cfg.modificadoresActivos && j.cfg.modificadoresActivos.length);
+  const fija = app.modo === MOD_HARD || (esDificultadFija(app.modo) && !(j.cfg.modificadoresActivos && j.cfg.modificadoresActivos.length));
   const bestMs = enCampaña ? (guardado.campaign.best[app.nivel] || 0) : (fija ? guardado.best[app.modo] : 0);
   const aplicaRecord = enCampaña || fija;
   const notaRecord = !aplicaRecord
@@ -2260,10 +2459,11 @@ function mostrarPerfil() {
     else if (i === guardado.campaign.unlocked - 1) clases.push('actual');
     return `<span class="${clases.join(' ')}"></span>`;
   }).join('');
-  const records = DIFICULTADES
-    .map((dificultad, indice) => filaStat(6 + indice, nombreDificultad(dificultad.id), tiempo(dificultad.id)))
-    .join('');
-  const indiceCampana = 6 + DIFICULTADES.length;
+  const records = [
+    ...DIFICULTADES.map((dificultad, indice) => filaStat(6 + indice, nombreDificultad(dificultad.id), tiempo(dificultad.id))),
+    filaStat(6 + DIFICULTADES.length, nombreDificultad(MOD_HARD), tiempo(MOD_HARD)),
+  ].join('');
+  const indiceCampana = 7 + DIFICULTADES.length;
   const campana = [
     filaStat(indiceCampana, t('statsCampaign'), `${dosDigitos(hechos)}/${NIVELES.length} · ${t('statsCampaignTag')}`),
     filaStat(indiceCampana + 1, t('statsCampaignTotal'), sumaMejores > 0 ? formatoTiempo(sumaMejores) : '—'),
@@ -2271,7 +2471,7 @@ function mostrarPerfil() {
   ].join('');
   const peligro = filaHTML({
     accion: 'resetProgress',
-    idx: 6 + DIFICULTADES.length + 3,
+    idx: 7 + DIFICULTADES.length + 3,
     nombre: t('resetProgress'),
     detalle: t('resetProgressTag'),
     derecha: '⌫',
@@ -2396,7 +2596,15 @@ function ejecutar(nombre) {
   audio.unlock();
   if (!nombre) return;
   if (nombre.startsWith('play:')) {
-    iniciarVistaPrevia(nombre.slice(5));
+    mostrarMenuDificultad(nombre.slice(5));
+    return;
+  }
+  if (nombre.startsWith('startSelectedDifficulty:')) {
+    empezarDesdeMenuDificultad(nombre.slice('startSelectedDifficulty:'.length));
+    return;
+  }
+  if (nombre.startsWith('toggleMenuModifier:')) {
+    alternarModificadorMenu(nombre.slice('toggleMenuModifier:'.length));
     return;
   }
   if (nombre.startsWith('togglePreviewModifier:')) {
@@ -2410,7 +2618,7 @@ function ejecutar(nombre) {
       audio.play('locked');
       return;
     }
-    iniciarVistaPrevia(id);
+    iniciarVistaPrevia(id, app.pantalla === 'difficultyMenu' ? 'difficultyMenu' : 'modes', app.dificultadSel);
     return;
   }
   if (nombre.startsWith('customPreset:')) {
@@ -2470,7 +2678,7 @@ function ejecutar(nombre) {
     case 'profile': mostrarPerfil(); return;
     case 'settings': mostrarAjustes(); return;
     case 'playCustom': mostrarPersonalizada(); return;
-    case 'customStart': iniciarVistaPrevia('custom', 'custom'); return;
+    case 'customStart': empezarPartida('custom'); return;
     case 'resume': reanudar(); return;
     case 'restart': reiniciarPartida(); return;
     case 'toMenu': {
@@ -2540,7 +2748,8 @@ function ajustarPasoFocused(delta) {
     actualizarDensidadPersonalizada(valor);
     return;
   }
-  const campo = nodo.getAttribute('data-campo');
+  const campo = nodo.getAttribute('data-campo')
+    || (nodo.closest && nodo.closest('[data-campo]')?.getAttribute('data-campo'));
   if (campo === 'volumen') pasoVolumen(delta * 25);
   else if (campo) pasoPersonalizado(campo, delta);
 }
@@ -2550,6 +2759,7 @@ function volverAtras() {
     case 'paused': reanudar(); return;
     case 'runPreview': cancelarVistaPrevia(); return;
     case 'modes': mostrarPortada(); return;
+    case 'difficultyMenu': mostrarDificultades(); return;
     case 'modifiers': mostrarPortada(); return;
     case 'modifierIntro':
       app.modIntroToken += 1;
@@ -2732,7 +2942,9 @@ function pantallaDeRuta() {
   if (!primera) return { tipo: 'home' };
   if (coincideRuta(primera, 'play')) {
     const dificultad = DIFICULTADES.find((item) => item.id === segunda);
-    return dificultad ? { tipo: 'game-preview', modo: dificultad.id } : { tipo: 'play' };
+    if (dificultad) return { tipo: 'difficulty-menu', modo: dificultad.id };
+    if (segunda === MOD_HARD || segunda === 'void') return { tipo: 'difficulty-menu', modo: MOD_HARD };
+    return { tipo: 'play' };
   }
   if (coincideRuta(primera, 'custom')) return { tipo: 'custom' };
   if (coincideRuta(primera, 'modifiers')) {
@@ -2749,7 +2961,8 @@ function pantallaDeRuta() {
   }
   if (coincideRuta(primera, 'settings')) return { tipo: 'settings' };
   if (coincideRuta(primera, 'profile')) return { tipo: 'profile' };
-  for (const modo of ['beginner', 'intermediate', 'expert', 'master', 'nightmare', 'void']) {
+  if (primera === 'void') return { tipo: 'difficulty-menu', modo: MOD_HARD };
+  for (const modo of ['beginner', 'intermediate', 'expert', 'master', 'nightmare']) {
     if (coincideRuta(primera, modo)) return { tipo: 'game', modo };
   }
   return { tipo: 'home' };
@@ -2767,6 +2980,7 @@ function rutaDeEstado() {
     return `${slug('play')}/${app.preRun.modo}`;
   }
   if (app.pantalla === 'modes') return slug('play');
+  if (app.pantalla === 'difficultyMenu') return `${slug('play')}/${app.dificultadSel}`;
   if (app.pantalla === 'modifiers') return slug('modifiers');
   if (app.pantalla === 'custom') return slug('custom');
   if (app.pantalla === 'campaign') return slug('campaign');
@@ -2798,6 +3012,7 @@ function sincronizarRuta(reemplazar = false) {
 
 function mostrarRuta(ruta) {
   if (ruta.tipo === 'play') { mostrarDificultades(); return; }
+  if (ruta.tipo === 'difficulty-menu') { mostrarMenuDificultad(ruta.modo); return; }
   if (ruta.tipo === 'game-preview') { iniciarVistaPrevia(ruta.modo); return; }
   if (ruta.tipo === 'modifiers') { mostrarDificultades(); return; }
   if (ruta.tipo === 'modifier-hard') { abrirHardMod(); return; }
@@ -2872,7 +3087,7 @@ function bucle(t) {
     audio.musica('hardMod', 0, 1.1);
   }
   renderFondoHard();
-  if (app.pantalla === 'home') {
+  if (app.pantalla === 'home' || app.pantalla === 'modes' || app.pantalla === 'difficultyMenu') {
     const demo = app.demo;
     if (demo && document.getElementById('demo')) {
       demo.update(dt);
@@ -2946,6 +3161,16 @@ function arrancar() {
   registrarConversorPunto(conversorDePuntos);
   attachInput({ stage: el.stage, actions: (nombre, repetido, datos) => accion(nombre, repetido, datos) });
 
+  el.overlay.addEventListener('pointerover', (evento) => {
+    const tarjeta = evento.target && evento.target.closest ? evento.target.closest('.dificultad-card[data-accion^="play:"]') : null;
+    if (tarjeta && app.pantalla === 'difficultyMenu') seleccionarDemoDificultad(tarjeta.getAttribute('data-accion').slice(5));
+  });
+
+  el.overlay.addEventListener('focusin', (evento) => {
+    const tarjeta = evento.target && evento.target.closest ? evento.target.closest('.dificultad-card[data-accion^="play:"]') : null;
+    if (tarjeta && app.pantalla === 'difficultyMenu') seleccionarDemoDificultad(tarjeta.getAttribute('data-accion').slice(5));
+  });
+
   el.overlay.addEventListener('input', (evento) => {
     const campoMinas = evento.target && evento.target.closest ? evento.target.closest('[data-custom-mines]') : null;
     if (campoMinas) actualizarDensidadPersonalizada(campoMinas.value);
@@ -3001,6 +3226,7 @@ function arrancar() {
   }
 
   const alRedimensionar = () => {
+    actualizarAlineacionOverlay();
     ajustarLienzo();
     ajustarBarrido();
     if (ruidoFx.activo) ajustarRuido();
@@ -3038,6 +3264,9 @@ if (location.hash === '#debug') {
     empezarPartida,
     elegirPlantillaPersonalizada,
     actualizarDensidadPersonalizada,
+    seleccionarDemoDificultad,
+    demoJugarUnPaso,
+    actualizarAlineacionOverlay,
     mostrarPortada,
     mostrarDificultades,
     mostrarCampaña,

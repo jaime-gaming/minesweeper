@@ -57,10 +57,17 @@ function tableroConMinas(filas, columnas, minasIdx) {
 
 process.stdout.write('dificultades\n');
 
-prueba('hay seis dificultades fijas, incluida la más difícil', () => {
-  afirma(DIFICULTADES.length === 6, 'deben ser seis');
+prueba('páginas con scroll arriba y páginas cortas centradas', () => {
+  const estilos = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  afirma(/\.panel\s*\{[^}]*margin:\s*auto 0;/.test(estilos), 'los paneles cortos deben centrarse verticalmente');
+  afirma(/#overlay\.scrollable\s*>\s*\.panel\s*\{[^}]*margin-block:\s*0;/.test(estilos), 'los paneles largos deben empezar arriba');
+});
+
+prueba('hay cinco dificultades clásicas y Hard es la única dificultad final', () => {
+  afirma(DIFICULTADES.length === 5, 'deben quedar cinco dificultades clásicas');
   afirma(esDificultadFija('beginner') && esDificultadFija('intermediate') && esDificultadFija('expert'), 'ids originales');
-  afirma(esDificultadFija('master') && esDificultadFija('nightmare') && esDificultadFija('void'), 'ids nuevos');
+  afirma(esDificultadFija('master') && esDificultadFija('nightmare'), 'ids de alta dificultad');
+  afirma(!esDificultadFija('void') && !dificultadPorId('void'), 'Void/- ya no debe ser una dificultad separada');
 });
 
 prueba('los tableros fijos son coherentes', () => {
@@ -73,15 +80,12 @@ prueba('los tableros fijos son coherentes', () => {
   afirma(expert.filas === 16 && expert.columnas === 30 && expert.minas === 99, 'experto clásico');
 });
 
-prueba('Master, Nightmare y - escalan hasta el tablero más exigente', () => {
+prueba('Master y Nightmare escalan sin una dificultad - duplicada', () => {
   const master = dificultadPorId('master');
   const nightmare = dificultadPorId('nightmare');
-  const voidMode = dificultadPorId('void');
   afirma(master.filas === 20 && master.columnas === 30 && master.minas === 150, 'Master 30 × 20 / 150');
   afirma(nightmare.filas === 24 && nightmare.columnas === 30 && nightmare.minas === 210, 'Nightmare 30 × 24 / 210');
-  afirma(voidMode.filas === 30 && voidMode.columnas === 30 && voidMode.minas === 360, '- 30 × 30 / 360');
-  afirma(voidMode.minas > nightmare.minas && voidMode.filas * voidMode.columnas > nightmare.filas * nightmare.columnas, '- es la más grande y tiene más minas');
-  afirma([master, nightmare, voidMode].every((d) => d.minas < d.filas * d.columnas), 'hay celdas seguras');
+  afirma([master, nightmare].every((d) => d.minas < d.filas * d.columnas), 'hay celdas seguras');
 });
 
 prueba('la cuenta atrás derrota al agotarse y se congela al pausar', () => {

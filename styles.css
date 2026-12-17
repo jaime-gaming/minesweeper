@@ -321,6 +321,9 @@ button:disabled {
   margin: auto 0;
   animation: aparecer 130ms ease-out;
 }
+#overlay.scrollable > .panel {
+  margin-block: 0;
+}
 
 @keyframes aparecer {
   from {
@@ -2015,8 +2018,47 @@ button.foco {
   padding-right: max(12px, env(safe-area-inset-right));
   padding-left: max(12px, env(safe-area-inset-left));
 }
-.dificultad-panel {
+.dificultad-panel,
+.dificultad-detalle-panel {
   width: min(100%, 1040px);
+}
+.dificultad-detalle-info {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid #292929;
+  border-left: 2px solid var(--tono, #777);
+  background: #080808;
+}
+.dificultad-detalle-info .principal {
+  display: flex;
+  min-width: min(100%, 190px);
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  align-self: flex-start;
+  padding: 11px 14px;
+  border: 1px solid var(--fg);
+  background: var(--fg);
+  color: #000;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.dificultad-detalle-info .principal:hover {
+  border-color: #d8d8d8;
+  background: #d8d8d8;
+}
+.dificultad-detalle-info .principal kbd {
+  padding: 2px 4px;
+  border: 1px solid #b9b9b9;
+  color: #4a4a4a;
+  font: 8px var(--mono);
 }
 .dificultad-panel .grupo {
   text-transform: none;
@@ -2035,6 +2077,11 @@ button.foco {
 }
 .modificador-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.modificadores-ayuda {
+  margin: -3px 0 9px;
+  color: #777;
+  font: 9px var(--mono);
 }
 .dificultad-card,
 .modificador-card {
@@ -2115,6 +2162,23 @@ button.foco {
     color-mix(in srgb, var(--tono) 7%, transparent),
     transparent 75%
   );
+}
+.modificador-card.disponible.seleccionado {
+  border-color: var(--tono);
+  background: color-mix(in srgb, var(--tono) 16%, #080808);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tono) 40%, transparent);
+}
+.modificador-seleccion {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 1px solid var(--tono);
+  color: var(--tono);
+  font: 12px/1 var(--mono);
 }
 .modificador-card.bloqueado {
   opacity: 0.56;
@@ -2731,5 +2795,209 @@ body[data-screen="modifierIntro"] #app {
   }
   .timer.cuenta-atras {
     animation: none;
+  }
+}
+
+/* Live difficulty preview */
+.play-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(230px, 0.8fr);
+  gap: clamp(12px, 2vw, 22px);
+  align-items: stretch;
+}
+.play-overview .dificultad-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.play-preview {
+  display: flex;
+  min-width: 0;
+  min-height: 100%;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px;
+  border: 1px solid #292929;
+  background: #050505;
+}
+.play-preview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.play-preview-heading .kicker {
+  color: #c7c7c7;
+  letter-spacing: 0.12em;
+}
+.play-preview-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #777;
+  font: 9px var(--mono);
+  text-transform: lowercase;
+}
+.play-preview-live i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #eee;
+  box-shadow: 0 0 0 2px #333;
+}
+.play-preview canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 300px;
+  margin: auto;
+  background: #000;
+  image-rendering: pixelated;
+  box-shadow: 0 0 0 1px #303030;
+  transition: opacity 120ms ease;
+}
+.play-preview .nota {
+  margin: 0;
+  color: #858585;
+  font: 10px/1.5 var(--mono);
+}
+
+/* Boundary controls: clear limits, inactive buttons, no dead clicks. */
+.custom-lock {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.3;
+}
+.custom-mines-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.custom-mines-stepper .custom-mines-output {
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.custom-controls .paso .paso-control,
+.custom-mines-stepper .paso-control {
+  display: grid;
+  width: 32px;
+  height: 30px;
+  flex: 0 0 32px;
+  place-items: center;
+  border: 1px solid #383838;
+  background: #050505;
+  color: #eee;
+  font: 14px var(--mono);
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.custom-controls .paso .paso-control:hover:not(:disabled),
+.custom-controls .paso .paso-control.sel:not(:disabled),
+.custom-mines-stepper .paso-control:hover:not(:disabled),
+.custom-mines-stepper .paso-control.sel:not(:disabled) {
+  border-color: #ddd;
+  background: #111;
+}
+.custom-controls .paso .paso-control.bloqueado,
+.custom-mines-stepper .paso-control.bloqueado {
+  border-color: #242424;
+  color: #666;
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+.custom-controls .paso .paso-control.bloqueado .custom-lock,
+.custom-mines-stepper .paso-control.bloqueado .custom-lock {
+  display: block;
+}
+.custom-density {
+  gap: 8px;
+}
+.custom-density-head b {
+  color: #ddd;
+}
+.custom-mines-output {
+  color: #bdbdbd;
+}
+.custom-density input {
+  accent-color: #ddd;
+}
+.custom-density input:focus-visible,
+.custom-density input.sel {
+  outline-color: #ddd;
+}
+.custom-start {
+  border-color: #393939;
+  border-left-color: #e6e6e6;
+}
+.custom-start.row {
+  background: linear-gradient(100deg, rgba(255, 255, 255, 0.055), transparent 76%);
+}
+.custom-start.row .row-right {
+  color: #ddd;
+}
+.custom-preview {
+  border-color: #292929;
+  background: #050505;
+}
+.custom-preview-cell.mina {
+  background: #dedede;
+  border-color: #fff;
+  box-shadow: none;
+}
+.custom-density-meter i {
+  background: #ddd;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.26);
+}
+.custom-preview-caption,
+.custom-mines-output {
+  color: #aaa;
+}
+.custom-preset.activa,
+.custom-preset:hover,
+.custom-preset:focus-visible,
+.custom-preset.sel {
+  border-color: #777;
+  border-left-color: #eee;
+  background: #101010;
+  color: #f2f2f2;
+}
+.custom-preset.activa small {
+  color: #aaa;
+}
+
+@media (max-width: 760px) {
+  .play-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .play-preview {
+    order: -1;
+    min-height: 190px;
+  }
+  .play-preview canvas {
+    max-height: 220px;
+  }
+}
+@media (max-width: 440px) {
+  .play-overview .dificultad-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dificultad-panel {
+    padding-inline: 4px;
+  }
+  .play-preview {
+    min-height: 168px;
+    padding: 10px;
+  }
+  .play-preview canvas {
+    max-height: 180px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .play-preview canvas,
+  .custom-controls .paso .paso-control,
+  .custom-mines-stepper .paso-control {
+    transition: none;
   }
 }

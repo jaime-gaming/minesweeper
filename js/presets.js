@@ -5,7 +5,6 @@ export const DIFICULTADES = [
   { id: 'expert', filas: 16, columnas: 30, minas: 99 },
   { id: 'master', filas: 20, columnas: 30, minas: 150 },
   { id: 'nightmare', filas: 24, columnas: 30, minas: 210 },
-  { id: 'void', filas: 30, columnas: 30, minas: 360 },
 ];
 
 export const DIFICULTAD_POR_DEFECTO = 'beginner';
