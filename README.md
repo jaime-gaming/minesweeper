@@ -2,6 +2,8 @@
 
 Buscaminas para navegador, sin dependencias. Interfaz en español e inglés; ratón, teclado, táctil y mando.
 
+![Captura de una partida en curso](screenshots/gameplay.png)
+
 ## modos
 
 | dificultad | tablero | minas |

@@ -540,7 +540,7 @@ try {
   if (api.app.pantalla !== 'modes') throw new Error('la selección general de dificultades no debe mostrar previews ni modificadores');
   let tarjetasHTML = documentStub.querySelector('#overlay').innerHTML;
   if (!tarjetasHTML.includes('dificultad-card') || !tarjetasHTML.includes('Master') && !tarjetasHTML.includes('maestro')) throw new Error('faltan tarjetas de dificultades ampliadas');
-  if (!tarjetasHTML.includes('dificultad-hard bloqueado') || tarjetasHTML.includes('<h3>-</h3>')) throw new Error('Hard debe ser la única dificultad final, sin una tarjeta Void duplicada');
+  if (!tarjetasHTML.includes('dificultad-hard bloqueado') || (tarjetasHTML.match(/<h3>-<\/h3>/g) || []).length !== 1) throw new Error('Hard debe ser la única dificultad final y mostrarse como - sin una tarjeta Void duplicada');
   if (tarjetasHTML.includes('modificador-card') || tarjetasHTML.includes('id="demo"')) throw new Error('la selección general no debe mostrar modificadores ni preview');
   documentStub.querySelector('#overlay').scrollTop = 150;
   api.ejecutar('play:beginner');
