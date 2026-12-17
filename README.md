@@ -13,7 +13,7 @@ Buscaminas para navegador, sin dependencias. Interfaz en español e inglés; rat
 | experto | 30 × 16 | 99 |
 | maestro | 30 × 20 | 150 |
 | pesadilla | 30 × 24 | 210 |
-| hard | 16 × 16 | 80 + reglas especiales |
+| - | 16 × 16 | 80 + reglas especiales |
 | personalizada | 5 × 5 a 24 × 30 | 1–85 % |
 
 El selector general solo muestra las dificultades disponibles. Al abrir una dificultad aparece su menú individual con una partida en miniatura en vivo, detalles del tablero y acceso a los modificadores; la primera dificultad también conserva su propia preview. Hard reemplaza la dificultad «-» y queda como única dificultad final especial; no hay una segunda variante Void. El editor personalizado ofrece tres plantillas, ajuste continuo de minas y una vista previa del campo; sus controles se bloquean al llegar a los límites.
@@ -29,9 +29,7 @@ Los modificadores solo aparecen dentro de los menús individuales de dificultad.
 - **campo denso** — 80 minas en 16 × 16 y sin acordes.
 - **hierro** — sin protección en el primer clic y sin banderas.
 - **sobrecarga** — tablero maestro, cinco minutos y sin acordes.
-**Hard** es la dificultad final especial: reúne las siete reglas en un campo denso de 16 × 16, sin protección, sin acordes, sin banderas y con cinco minutos. Suena `HardMod.ogg` en bucle y se desbloquea al superar Pesadilla.
-
-La intro de Hard ocupa la pantalla completa, no muestra controles y se puede saltar con Escape, Enter o un toque. Se puede desactivar en ajustes. Los modos modificados usan `WinMod.ogg` y `DeathMod.ogg` al terminar; no guardan récords clásicos.
+**-** es la dificultad final especial: reúne las siete reglas en un campo denso de 16 × 16, sin protección, sin acordes, sin banderas y con cinco minutos. Se desbloquea al superar Pesadilla.
 
 ## campaña
 
